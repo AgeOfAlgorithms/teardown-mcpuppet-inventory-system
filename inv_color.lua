@@ -18,6 +18,8 @@
 -- the list keeps the smaller colours.
 
 InvColor = {}
+InvColor.mats = {}                    -- id -> {game material -> share of the outer surface}, for models read
+                                      --  (inv_materials.lua: the materials of an item no mod described)
 
 local C = InvCore
 local AWAY = Vec(0, 700, 0)           -- where models are spawned to be read (toolScale uses 500)
@@ -239,6 +241,11 @@ local function close(v)
 	for _, e in ipairs(busy.ents) do
 		if IsHandleValid(e) then Delete(e) end
 	end
+	if busy.t.total > 0 then
+		local shares = {}
+		for m, w in pairs(busy.t.mats) do shares[m] = w / busy.t.total end
+		InvColor.mats[busy.id] = shares
+	end
 	if not done[busy.id] then write(busy.id, v, v and "model" or "none") end
 	busy = nil
 end
@@ -304,6 +311,7 @@ end
 function InvColor.serverInit()
 	ClearKey("inventory.colors")
 	done, busy, scanT = {}, nil, 0
+	InvColor.mats = {}
 end
 
 -- one model at a time; the mods' own colours looked at every 2 s

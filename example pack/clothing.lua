@@ -19,6 +19,7 @@ InventoryClothing({
 	tint = true,                              -- (keep it for everything made from template.vox)
 	armor = 0.02, mobility = 0, noise = 0,
 	type = "clothing.upper.stripedtshirt",
+	materials = "cloth:180",                  -- grams in one (MODDING.md "What items are made of")
 	price = 70,
 	icon = "icons/striped_tshirt.png",
 	drop = "vox/drop_striped_tshirt.vox",
@@ -36,6 +37,7 @@ InventoryClothing({
 	tint = true,
 	armor = 0.01, mobility = 0, noise = 0,
 	type = "clothing.head.cap",
+	materials = "cloth:90 plastic:20",
 	price = 40,
 	icon = "icons/cap.png",
 	drop = "vox/drop_cap.vox",

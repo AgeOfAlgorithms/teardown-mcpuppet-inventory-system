@@ -21,6 +21,7 @@ InventoryWeapon({
 	knockback = 6,                            -- m/s
 	hole = {0.2, 0.1, 0},                     -- MakeHole radii (m): soft, medium, hard materials
 	type = "weapon.melee.onehanded.fryingpan",
+	materials = "steel:1400 plastic:100",     -- grams in one (MODDING.md "What items are made of")
 	price = 120,
 	icon = "icons/pan.png",
 })

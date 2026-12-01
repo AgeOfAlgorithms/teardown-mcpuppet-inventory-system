@@ -8,6 +8,15 @@
 --                                                        nothing dropped; read and cleared each tick, host)
 --   inventory.ready.<player> = true                     (host) that player's kept inventory is back and
 --                                                       inventory.count.<player>.* is written: give default items after
+--   inventory.metal.<player> = n                        (host) how many metal items they carry (grid + worn; a stack
+--                                                       counts once; written when it changes): metal detectors.
+--                                                       An item is metal by its .metal (items / tools / clothing /
+--                                                       weapons.<id>.metal = true / false), else by its materials
+--   inventory.items / tools / clothing / weapons.<id>.materials = "steel:820 plastic:180"   grams per material in one
+--                                                       item (inv_materials.lua: the vocabulary, inventory.materials.*)
+--   inventory.tools.<id>.dropscale = s                  the tool's size lying in the world, x its in-hand size
+--                                                       (default 1; the game's guns about real size: INV_DROP_SCALE)
+--   a map body tagged invitem=<tool> fixed              becomes the tool's model, static where it was put, until taken
 --   inventory.give.<player> = "id[:n[:ammo]] id ..."   hand items out (append to the string; read and cleared each
 --                                                       tick; what does not fit lands at the player's feet; an id not
 --                                                       known yet is held up to 10 s, then dropped)
@@ -380,6 +389,7 @@ local live = {}          -- player -> {tool id -> true}: enabled by us, its ammo
 local alive = {}         -- player -> alive last tick
 local worn = {}          -- player -> the inventory.wear string we wrote
 local counts = {}        -- player -> {id -> the inventory.count we wrote}
+local metalN = {}        -- player -> the inventory.metal we wrote
 local toolData = {}      -- tool id -> {scale} or false (no model)
 local want = {}          -- player -> {id = the tool a hotkey asked for, n = enforce passes left}
 local usedN = 0          -- consumables used (the inventory.used ring)
@@ -403,44 +413,30 @@ local function inv(p)
 	return invs[p]
 end
 
--- the scale the game's own multiplayer drops use (data/script/mp/lib/tools.lua, _initiateToolPickupData): small
--- tools bigger, long ones smaller
+-- The size of a tool lying in the world: SpawnTool's voxScale multiplies the tool's in-hand size (1 = as held; the
+-- model is resampled into 0.1 m voxels and stays dynamic at any scale - measured in game, tools/autotest/
+-- gunsize_test.lua, 2026-12-01). It was the game's multiplayer-drop rule (data/script/mp/lib/tools.lua: anything
+-- under 1.5 m drawn in 0.05 m voxels at 1.5), which made a dropped rifle 1.8 m long and the pistol 0.7 m (the user:
+-- "huge ... I would rather you make them smaller than bigger than irl size"). Now: a mod's own
+-- inventory.tools.<id>.dropscale, else the game's guns at about real size or a little under (pistol 0.30 m, shotgun /
+-- rifle / rocket launcher 0.90 m), else the size it has in the hands.
+INV_DROP_SCALE = {gun = 0.5, shotgun = 0.75, rifle = 0.75, rocket = 0.75}
 local function toolScale(id)
-	if toolData[id] ~= nil then return toolData[id] end
-	toolData[id] = false
-	local ents = SpawnTool(id, Transform(Vec(0, 500, 0)))
-	if ents and #ents > 0 then
-		local vox, mn, mx = 0.1, nil, nil
-		for _, e in ipairs(ents) do
-			local ty = GetEntityType(e)
-			if ty == "body" then
-				local a, b = GetBodyBounds(e)
-				if not mn then
-					mn, mx = a, b
-				else
-					for j = 1, 3 do
-						mn[j] = math.min(mn[j], a[j])
-						mx[j] = math.max(mx[j], b[j])
-					end
-				end
-			elseif ty == "shape" then
-				local _, _, _, s = GetShapeSize(e)
-				if s and s > 0 and s < vox then vox = s end
-			end
+	if toolData[id] == nil then                                     -- (once: a tool that can't be spawned has no world model)
+		toolData[id] = false
+		local ents = SpawnTool(id, Transform(Vec(0, 500, 0)))
+		if ents and #ents > 0 then
+			toolData[id] = {scale = 1}
+			for _, e in ipairs(ents) do Delete(e) end
 		end
-		if mn then
-			local size = math.max(mx[1] - mn[1], mx[2] - mn[2], mx[3] - mn[3])
-			local scale = vox / 0.1
-			if size < 1.5 and scale < 0.7 then
-				scale = 1.5
-			elseif size > 1.5 and scale > 0.5 then
-				scale = 0.5
-			end
-			toolData[id] = {scale = scale}
-		end
-		for _, e in ipairs(ents) do Delete(e) end
 	end
-	return toolData[id]
+	local d = toolData[id]
+	if d then                                                       -- (the scale read each time: a mod may set it late)
+		d.scale = INV_DROP_SCALE[id] or 1
+		local k = "inventory.tools." .. id .. ".dropscale"
+		if HasKey(k) and GetFloat(k) > 0 then d.scale = math.min(4, math.max(0.2, GetFloat(k))) end
+	end
+	return d
 end
 
 -- pick up into a player's inventory -> how many did not fit. A tool already in the wheel takes the added ammo
@@ -515,8 +511,10 @@ local function adoptTagged()
 				if def.takes then it.ammo = tonumber(GetTagValue(b, "ammo")) or 0 end   -- (a gun: the rounds loaded in it)
 				if def.kind == "tool" and toolScale(def.tool) then
 					local t = GetBodyTransform(b)
-					Delete(b)
-					spawnItem(it, t)
+					local fixed = HasTag(b, "fixed")                    -- (a map's rack: the tool stays where it was put,
+					Delete(b)                                           --  static, until someone takes it - the Alcatraz map)
+					local nb = spawnItem(it, t)
+					if fixed and nb ~= 0 then SetBodyDynamic(nb, false) end
 				else
 					SetDescription(b, invName(it))
 					world[b] = {it = it, ents = {}}
@@ -863,6 +861,12 @@ local function publishStats(p, v)
 	end
 end
 
+-- Is an item metal? (the Alcatraz map's metal detectors, 2026-12-01) inv_materials.lua decides: its .metal, else
+-- metal in its materials, else tools, weapons and ammo.
+function invMetal(id)
+	return InvMat.isMetal(id)
+end
+
 local function publishCounts(p, v)
 	local now = {}
 	local function area(t)
@@ -877,6 +881,16 @@ local function publishCounts(p, v)
 		if not now[id] then ClearKey("inventory.count." .. p .. "." .. id) end
 	end
 	counts[p] = now
+	local m = 0                                                     -- (inventory.metal: a stack counts once)
+	for _, t in ipairs({v.g, v.e}) do
+		for _, it in pairs(t) do
+			if invMetal(it.id) then m = m + 1 end
+		end
+	end
+	if metalN[p] ~= m then
+		metalN[p] = m
+		SetInt("inventory.metal." .. p, m)
+	end
 end
 
 -- a declared tool without a price of its own (inventory.tools.<id>.price) costs this
@@ -1327,6 +1341,7 @@ function Inv.serverInit()
 	--                      -- (TEST builds: the host's test drives the server)
 	ClearKey("inventory.count")
 	ClearKey("inventory.ready")
+	ClearKey("inventory.metal")
 	ClearKey("inventory.give")
 	ClearKey("inventory.used")
 	ClearKey("inventory.stat")
@@ -1344,6 +1359,7 @@ function Inv.serverInit()
 	shared.inv = {n = 0, p = {}}
 	publishStock()
 	InvColor.serverInit()                                           -- (inventory.colors.*: inv_color.lua)
+	InvMat.serverInit()                                             -- (inventory.materials.*: inv_materials.lua)
 	InvKeep.serverInit()                                            -- (inventories kept by name: inv_keep.lua)
 end
 
@@ -1369,6 +1385,7 @@ function Inv.serverTick(dt)
 		publishStock()
 	end
 	InvColor.serverTick(dt)
+	InvMat.serverTick(dt)
 	if HasKey("inventory.dropgold") then                             -- other mods' gold drops (a monster killed)
 		local list = GetString("inventory.dropgold")
 		ClearKey("inventory.dropgold")
@@ -1509,6 +1526,8 @@ function Inv.serverTick(dt)
 			counts[p] = nil
 			ready[p] = nil
 			ClearKey("inventory.ready." .. p)
+			metalN[p] = nil
+			ClearKey("inventory.metal." .. p)
 			dirty = true
 		end
 	end
@@ -1537,6 +1556,7 @@ function Inv.serverDestroy()
 	for p in pairs(invs) do ClearKey("inventory.wear." .. p) end
 	ClearKey("inventory.count")
 	ClearKey("inventory.ready")
+	ClearKey("inventory.metal")
 end
 
 -- A client's requests: its player id, its key (see the top), then what it asks. A place is a ref of inv_core.lua.

@@ -1,4 +1,4 @@
--- Inventory API 1: the one file a clothing or weapon pack needs. Copy it from the McPuppet Inventory System's
+-- Inventory API 2: the one file a clothing or weapon pack needs. Copy it from the McPuppet Inventory System's
 -- folder into your mod, unchanged, then in your main.lua:
 --
 --     #version 2
@@ -31,6 +31,9 @@
 --         full-size 0.1 m voxels: a scaled-down vox makes a static body that hangs in the air). mod: your mod's id
 --         (found by itself when left out).
 -- price:  what the store asks for the item (an integer; -1 = not for sale; left out = the store decides).
+-- materials: what ONE item is made of, in grams: "cloth:600 plastic:12" (the Inventory's MODDING.md, "What items
+--         are made of": steel aluminium copper zinc tin lead gold silver wood paper cloth wool leather rubber plastic
+--         glass ceramic stone explosive fuel water food).
 --
 -- A MELEE WEAPON (the Inventory mod swings it, follows it as the hit box, deals the damage):
 --
@@ -42,7 +45,8 @@
 -- along +y). length: m from the grip to the tip. hands: 1 or 2. style: slash, stab, chop (one hand), smash, sweep,
 -- thrust (two). power: share of full health a hit takes (0-1). delay: s from the click to the blow. cooldown: s
 -- after it. knockback: m/s. Optional: hole = {soft, medium, hard} MakeHole radii (m), push (impulse on loose
--- things), multi = true (hits everyone it passes through), sound = "s" / "m" / "l" (the whoosh), price, icon, type.
+-- things), multi = true (hits everyone it passes through), sound = "s" / "m" / "l" (the whoosh), price, icon, type,
+-- materials.
 -- Advanced: swing = {wind = {x, y, z, pitch, roll, yaw}, hit = {...}, thru = {...}} - your own three poses instead of
 -- a style (the guide), carry = {x, y, z, pitch, roll, yaw} - the carried pose, the same as your prefab's tp_action.
 --
@@ -55,7 +59,7 @@
 -- A player wears an item when a server script on the host writes its id into inventory.wear.<playerId> (the
 -- inventory does, when the player puts it on).
 
-INVENTORY_API = 1
+INVENTORY_API = 2                 -- (2: other mods' NPCs wear the items too: inventory.npc.*, the wear engine)
 
 local wbItems = {}                -- my items: id -> definition
 local wbState = {}                -- player -> {gen, shapes = {shape, ...}, hidden}
@@ -155,6 +159,7 @@ local function wbRegister()
 			SetString(k .. "category", "weapon")
 			SetString(k .. "type", d.type or ("weapon.melee." .. (hands == 2 and "twohanded" or "onehanded") .. "." .. id))
 			if d.price and not HasKey(k .. "price") then SetInt(k .. "price", d.price) end
+			if d.materials then SetString(k .. "materials", d.materials) end
 			SetString(k .. "icon", d.icon or "")
 			SetString(k .. "mod", d.mod or wbModId({vox = d.prefab}))
 			SetInt(k .. "ext", 1)                                  -- (last: Wardrobe takes the weapon in when it sees this)
@@ -173,6 +178,7 @@ local function wbRegister()
 			-- the weapons say "weapon" (inventory.weapons.<id>.category)
 			SetString(k .. ".category", "equipment")
 			if d.price then SetInt(k .. ".price", d.price) end        -- (what a store asks: -1 = not for sale; none = the store's own rule)
+			if d.materials then SetString(k .. ".materials", d.materials) end   -- (grams of each material in one item)
 			SetFloat(k .. ".mobility", d.mobility or 0)
 			SetFloat(k .. ".noise", d.noise or 0)
 			SetFloat(k .. ".swim", d.swim or 0)
@@ -465,10 +471,9 @@ local function wbMorph(job)
 	return true
 end
 
-local function wbBuild(p, st, list)
+local function wbBuild(p, st, list, anim)
 	wbRemove(st)
-	local anim = GetPlayerAnimator(p)
-	if not anim or anim == 0 then return end
+	if not anim or anim == 0 or not IsHandleValid(anim) then return end
 	local s = wbWords(GetString("inventory.skin." .. p))
 	local skin = Vec(tonumber(s[1]) or 1, tonumber(s[2]) or 1, tonumber(s[3]) or 1)
 	for _, id in ipairs(list) do
@@ -481,6 +486,13 @@ local function wbBuild(p, st, list)
 					local fit = GetString("inventory.fit." .. p .. "." .. id .. "." .. part)
 					if fit == "" then fit = GetString("inventory.fit." .. p .. "." .. part) end
 					local sh = wbSpawnPart(def, part, fit, anim, skin)
+					if sh and st.npc then
+						-- (an NPC's part collides as its bone's own shapes do, and keeps following them: the NPC's mod
+						--  sets their filter - the AI Squad's soldiers pass through players, a ragdoll changes it)
+						local ref = wbBoneRef(GetShapeBody(sh))
+						st.refs[#st.shapes + 1] = ref
+						if ref ~= 0 then SetShapeCollisionFilter(sh, GetShapeCollisionFilter(ref)) end
+					end
 					if sh then
 						st.shapes[#st.shapes + 1] = sh
 						st.names[#st.shapes] = id .. ":" .. part
@@ -498,6 +510,50 @@ local function wbBuild(p, st, list)
 	end
 	st.hidden = false
 	wbStats.built = wbStats.built + 1
+end
+
+-- a shape of the bone's own (not a worn part) whose collision filter an NPC's parts copy
+function wbBoneRef(bone)
+	for _, sh in ipairs(GetBodyShapes(bone) or {}) do
+		if not HasTag(sh, "invclothing") then return sh end
+	end
+	return 0
+end
+
+-- other mods' NPCs (inventory.npc.list, the wear engine dresses them: wardrobe_engine.lua): this pack's parts on them
+local wbFilterAt = 0
+local function wbNpcTick(seen, now)
+	for key in string.gmatch(GetString("inventory.npc.list"), "%S+") do
+		local wk = "npc_" .. key
+		seen[wk] = true
+		local st = wbState[wk]
+		if not st then
+			st = {gen = -1, shapes = {}, names = {}, hidden = false, npc = true, refs = {}}
+			wbState[wk] = st
+		end
+		local anim = GetInt("inventory.npc." .. key .. ".anim")
+		local gen = GetInt("inventory.gen." .. wk)
+		if gen ~= st.gen then
+			st.gen = gen
+			st.refs = {}
+			wbBuild(wk, st, wbWords(GetString("inventory.worn." .. wk)), anim)
+		end
+	end
+	if now - wbFilterAt > 0.25 then                                -- (four times a second: the filters follow their bones')
+		wbFilterAt = now
+		for _, st in pairs(wbState) do
+			if st.npc then
+				for i, sh in ipairs(st.shapes) do
+					local ref = st.refs[i]
+					if ref and ref ~= 0 and IsHandleValid(ref) and IsHandleValid(sh) then
+						local l, m = GetShapeCollisionFilter(ref)
+						local l2, m2 = GetShapeCollisionFilter(sh)
+						if l ~= l2 or m ~= m2 then SetShapeCollisionFilter(sh, l, m) end
+					end
+				end
+			end
+		end
+	end
 end
 
 -- call every client tick
@@ -530,7 +586,7 @@ function InventoryClientTick()
 		local gen = GetInt("inventory.gen." .. p)
 		if gen ~= st.gen then
 			st.gen = gen
-			wbBuild(p, st, wbWords(GetString("inventory.worn." .. p)))
+			wbBuild(p, st, wbWords(GetString("inventory.worn." .. p)), GetPlayerAnimator(p))
 		end
 		if #st.shapes > 0 then
 			-- your own body in first person: not drawn (as the game does with the character)
@@ -545,6 +601,7 @@ function InventoryClientTick()
 			end
 		end
 	end
+	wbNpcTick(seen, now)
 	for p, st in pairs(wbState) do
 		if not seen[p] then
 			wbRemove(st)

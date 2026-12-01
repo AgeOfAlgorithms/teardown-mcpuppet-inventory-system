@@ -22,6 +22,7 @@ its models and pictures with yours.
 | a melee weapon with a swing (sword, axe) | [Melee weapons](#melee-weapons) | one file to copy |
 | a game mode where some players have no inventory, or tools of its own | [Game modes](#game-modes-players-without-an-inventory-and-tools-of-your-own) | nothing else |
 | NPCs of your own (spawned game characters) that wear clothing items | [Dressing your own NPCs](#dressing-your-own-npcs) | nothing else |
+| what any item is made of (crafting, metal detectors, weight) | [What items are made of](#what-items-are-made-of) | nothing else |
 
 Everything here needs only the Inventory mod. No other mod has to be installed.
 
@@ -81,6 +82,9 @@ Optional extras, set on every machine (`inventory.tools.<your tool id>.<key>`):
 | `.spent` | bool | `true` = the item disappears when its last one is used (a grenade). `false` = it stays, empty (a gun). |
 | `.takes` | string | A gun: the ammo items it is loaded with, `"mymod_ammo_a mymod_ammo_b"` (below). |
 | `.tip` | string | Extra tooltip lines, `"line one|line two"` (e.g. a magazine size). |
+| `.dropscale` | float | Its size lying in the world, as a share of its size in the hands (default 1; the game's pistol 0.5, shotgun / rifle / rocket launcher 0.75, about real size). |
+| `.materials` | string | What one item is made of, in grams: `"steel:820 plastic:180"`. See [What items are made of](#what-items-are-made-of). Works the same under `inventory.items`, `inventory.clothing` and `inventory.weapons`. |
+| `.metal` | bool | Overrides whether it counts as metal for metal detectors. Rarely needed: by default an item is metal when its materials contain a metal. |
 
 ```lua
 SetString("inventory.tools.mymod_crowbar.icon", "icons/crowbar.png")
@@ -153,6 +157,8 @@ To ask how many a player carries (on the host): `GetInt("inventory.count." .. pl
 | `.price` | int | The store's price. Left out or `-1`: not sold. |
 | `.heal` | float | Consumables: health given when used, 0 to 1. |
 | `.color` | string | Optional: the item's colours, as words (`"red"`, `"red and black"`) or `"r g b"` (0 to 1, or 0 to 255). Left out, the inventory reads them off the `.drop` model. See [Item colours](#item-colours). Tools and clothing take the same key: `inventory.tools.<id>.color`, `inventory.clothing.<id>.color`. |
+| `.materials` | string | What one item is made of, in grams: `"plastic:250 cloth:120"`. See [What items are made of](#what-items-are-made-of). |
+| `.metal` | bool | Optional override for metal detectors (normally it follows the materials). |
 | `.mod` | string | Only if two enabled mods have a file with the same path: the id of the mod that owns `.icon` and `.drop`. Normally leave it out; the file is found by itself. |
 
 ## The files
@@ -219,7 +225,10 @@ Any body with the tag `invitem=<id>` is an item lying in the world that players 
 ```
 
 `n=3` is a stack of three. For a tool with ammo add `ammo=6`. For a tool, the body is replaced by the tool's own
-model.
+model, loose (it falls). Add the tag `fixed` to keep it where you put it, static, until someone picks it up (a gun
+rack; dropped again it is loose). The body's rotation is kept. The tool's model lies along its local z, pointing to
+-z, with the body's origin at its rear end: the pistol is 0.22 m long, the shotgun, rifle and rocket launcher about
+0.85 m (measured in game).
 
 ## The store and gold coins
 
@@ -444,6 +453,60 @@ small hits on heavy armour do little or nothing. Above that the defence's share 
 - A mode that changes health itself works the damage out with the formula above from the published `.defense` and
   `.immunity` (the full damage for elemental attacks) and sets `inventory.armored.<player>` in the same tick.
 
+## What items are made of
+
+Every item has a list of what it is made of, with the grams of each material, for crafting, salvage, metal
+detectors, weight or fire. **Describe your items** with `.materials` on the definition, on every machine (the
+same key under `inventory.items`, `inventory.tools`, `inventory.clothing` or `inventory.weapons`):
+
+```lua
+SetString("inventory.tools.mymod_crowbar.materials", "steel:1800 rubber:120")
+SetString("inventory.items.mymod_medkit.materials", "plastic:250 cloth:120 paper:20")
+SetString("inventory.clothing.mymod_vest.materials", "cloth:900 ceramic:2400")   -- a vest with ceramic plates
+```
+
+Amounts are **grams in ONE item** (one of a stack: one round, one bandage). A tool with uses (planks, bombs) is
+described as bought, with all of them. A gun's loaded rounds are not included. Whole grams; under 1 g, write 1.
+
+**The materials.** Use only these words (the list is small on purpose):
+
+| Group | Words |
+|---|---|
+| Metals | `steel` `aluminium` `copper` `zinc` `tin` `lead` `gold` `silver` |
+| Other | `wood` `paper` `cloth` `wool` `leather` `rubber` `plastic` `glass` `ceramic` `stone` `explosive` `fuel` `water` `food` |
+
+- **Alloys are their metals**, mixed: brass is copper and zinc, bronze copper and tin, solder tin and lead. The
+  one exception is `steel`, which stands for any iron or steel.
+- **Composite things are their parts:** electronics are copper, plastic and glass; Kevlar is cloth; a ceramic
+  armour plate is ceramic.
+- `cloth` is any woven fabric (cotton, linen, nylon, canvas); `wool` and felt are `wool`. `paper` includes
+  cardboard. `stone` includes concrete and rock. `explosive` includes gunpowder and propellant. `fuel` is any
+  burnable liquid or gas. `food` is anything eaten (sugar, meat, bread); a drink is mostly `water`.
+- A few other common words are understood and changed into these: `iron` -> steel, `aluminum` -> aluminium,
+  `brass` -> copper 65 % + zinc 35 %, `bronze` -> copper 88 % + tin 12 %, `solder` -> tin 60 % + lead 40 %,
+  `cotton` / `nylon` / `kevlar` / `canvas` -> cloth, `cardboard` -> paper, `concrete` -> stone, `porcelain` /
+  `clay` / `brick` -> ceramic, `gunpowder` -> explosive, `petrol` / `oil` -> fuel. Any other word is left out.
+
+**Reading it.** On the host the Inventory publishes, for every item it knows (synced to every machine):
+
+| Key | Meaning |
+|---|---|
+| `inventory.materials.<id>` | `"steel:2700 wood:800 glass:60"`: the words above, most grams first. |
+| `inventory.materials.<id>.grams` | The total, in grams (one item). |
+| `inventory.materials.<id>.source` | Written last. `mod`: its mod described it. `model`: nobody did, so it was read off the item's model; the game only knows metal (-> steel), wood, plastic, glass and stone there, and the grams are a guess by kind (a tool 1.5 kg, clothing 800 g). `none`: nothing known. |
+| `inventory.materialwords` | The list of words, space-separated. |
+
+```lua
+-- a crafting mod: how much steel is in the player's rifle?
+for word, grams in string.gmatch(GetString("inventory.materials.rifle"), "(%a+):(%d+)") do
+    if word == "steel" then DebugPrint("steel: " .. grams .. " g") end
+end
+```
+
+Examples from the McPuppet packs: pistol `steel:850 plastic:150`, rifle `steel:2700 wood:800 glass:60`, a pistol
+round `lead:7 copper:4 zinc:1 explosive:1` (written as `lead:7 brass:4 copper:1 explosive:1`), BlueTide
+`water:300 food:40 aluminium:15`.
+
 ## For mods that react to the player's gear
 
 On the host, the inventory publishes what each player's worn items add up to:
@@ -455,6 +518,7 @@ On the host, the inventory publishes what each player's worn items add up to:
 | `inventory.stat.<player>.mobility` | A factor, 1 = normal (on land). |
 | `inventory.stat.<player>.swim` | A factor, 1 = normal: the swimming speed. The inventory applies it at the surface (from the chest down in water); a diving mod multiplies its own under-water speed by it. |
 | `inventory.stat.<player>.noise` | A factor, 1 = normal. A creature mod multiplies the sound it hears from that player by it. |
+| `inventory.metal.<player>` | How many metal items the player carries (grid and worn; a stack counts once), written when it changes: for metal detectors. An item is metal by its `.metal` (`inventory.items` / `tools` / `clothing` / `weapons.<id>.metal = true / false`), else when its [materials](#what-items-are-made-of) contain a metal, else (nothing known about it yet) tools, weapons and ammo are metal. |
 
 ### Melee hits on things that are not players
 

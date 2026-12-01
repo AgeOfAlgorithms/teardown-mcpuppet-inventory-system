@@ -97,6 +97,7 @@ InventoryClothing({
 	noise = 0.05,                             -- 0.35 = 35 % louder steps, -0.25 = quieter
 	type = "clothing.upper.jacket",           -- a tag other mods can read
 	price = 250,                              -- what the store asks; -1 = not for sale; leave out = the store decides
+	materials = "leather:1400 cloth:250 steel:50",   -- grams in one item (see below)
 	icon = "icons/jacket.png",                -- optional
 	drop = "vox/drop_jacket.vox",             -- optional
 })
@@ -118,6 +119,10 @@ end
 
 What the fields mean:
 
+- **`materials`**: what one item is made of, in grams, from a short list of words (cloth, wool, leather, steel,
+  plastic ...): crafting, salvage and metal detectors read it. The words and rules are in MODDING.md, [What items
+  are made of](MODDING.md#what-items-are-made-of). Without it the Inventory guesses from your model, and a model
+  can't tell cloth or leather from plastic.
 - **`parts`**: the objects of your .vox file that make up the garment.
 - **`covers`**: the body parts your garment replaces. For clothes painted on the mannequin, list the same parts as
   in `parts`: the body underneath is then not drawn, and your object must hold the whole part, skin included. For a

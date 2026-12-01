@@ -87,6 +87,7 @@ InventoryWeapon({
 	hole = {0.2, 0.1, 0},                     -- optional: size of the hole in soft, medium and hard materials (m)
 	multi = false,                            -- optional: true = hits every player it passes through
 	price = 120,                              -- optional
+	materials = "steel:1400 plastic:100",     -- optional: grams in one item, MODDING.md "What items are made of"
 	icon = "icons/pan.png",                   -- optional: PNG, 128 x 128, transparent
 	type = "weapon.melee.onehanded.fryingpan",-- optional tag for other mods
 })
