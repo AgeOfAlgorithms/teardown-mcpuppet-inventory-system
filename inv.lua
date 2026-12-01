@@ -388,6 +388,7 @@ local money = {}         -- player -> the gold coins last published (false: the 
 local stock, stockSig, stockN = {}, "", 0   -- the store's list {id, price}, what it was built from, its number
 local seq, dirty, scanT, pubT = 0, true, 0, 0
 local pickSnd
+local goldSnd = {}       -- coins jingling (snd/coins<i>.ogg), for gold picked up; none: pickSnd
 
 local function inv(p)
 	if not invs[p] then
@@ -550,7 +551,11 @@ local function pickUp(p, body)
 		if GetBool("inventory.free") or not HasKey("inventory.gold." .. p) then return end
 		SetInt("inventory.gold." .. p, GetInt("inventory.gold." .. p) + (it.n or 0), true)
 		dirty = true
-		PlaySound(pickSnd, GetBodyTransform(body).pos, 1)
+		if #goldSnd > 0 then
+			PlaySound(goldSnd[math.random(1, #goldSnd)], GetBodyTransform(body).pos, 0.9, false, 0.94 + math.random() * 0.12)
+		else
+			PlaySound(pickSnd, GetBodyTransform(body).pos, 1)
+		end
 		note(p, "+" .. invGold(it.n or 0) .. " gold")
 		removeWorld(body)
 		return
@@ -1330,6 +1335,11 @@ function Inv.serverInit()
 	ClearKey("inventory.ammo")
 	ClearKey("inventory.shots")
 	pickSnd = LoadSound("tool_pickup.ogg")
+	goldSnd = {}                                                    -- picked-up gold: coins jingling (the user, 2026-12-01)
+	for i = 0, 7 do
+		local f = "MOD/snd/coins" .. i .. ".ogg"
+		if HasFile(f) then goldSnd[#goldSnd + 1] = LoadSound(f) end
+	end
 	invScanDefs()
 	shared.inv = {n = 0, p = {}}
 	publishStock()

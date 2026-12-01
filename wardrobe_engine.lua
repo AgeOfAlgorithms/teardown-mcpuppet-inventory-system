@@ -33,6 +33,12 @@ local SETTLE_FRAMES = 3           -- a new character's bodies are read this many
 -- how a character's own part is taken off: "tag" (invisible), "park" (moved to a body far away), "clear" (its
 -- voxels copied to a backup shape far away, then removed)
 WardrobeStripMode = "clear"           -- (a global: TEST copies try the other ways)
+-- NPCs: "tag" - an NPC made a ragdoll with its own shapes CLEARED stayed standing, its bodies asleep, whatever was
+-- tried after (woken, filters at once, the shapes restored in the ragdoll tick); with them only hidden it fell like an
+-- undressed one (the AI Squad's report and wardrobe/tools/autotest/mil_rag.lua, run 1201-041229). The game's own
+-- script shows a player's hidden shapes again (hence "clear" for players); nothing does that to an NPC's.
+WardrobeNpcStripMode = "tag"
+WardrobeNpcStrip = {}                 -- (TEST copies: an NPC key -> its own strip mode)
 
 -- the underwear bodies are items of this script (hidden: not for inventories): the template body, the women's, and
 -- the own body of every character of the game. Registered from the init hooks (not at file level: an included
@@ -250,7 +256,7 @@ end
 
 local function clParkBody(p, st)
 	if st.park and IsHandleValid(st.park) then return st.park end
-	for _, e in ipairs(Spawn("<body/>", Transform(Vec(p * 40, -500, 0)), true) or {}) do
+	for _, e in ipairs(Spawn("<body/>", Transform(Vec((st.ix or 0) * 40, -500, 0)), true) or {}) do
 		if GetEntityType(e) == "body" then st.park = e end
 	end
 	st.slot = 0
@@ -277,6 +283,7 @@ end
 -- take the character's own shapes off these bones, and hide what hangs off them on joints (hoods, backpacks, radios).
 -- only(sh): when given, just the shapes it says yes to (a hat on the head bone)
 local function clStrip(p, st, anim, bones, only)
+	local mode = st.mode or WardrobeStripMode
 	local isBone = {}
 	for _, n in ipairs(GetBoneNames(anim) or {}) do
 		local b = GetBoneBody(anim, n)
@@ -311,7 +318,7 @@ local function clStrip(p, st, anim, bones, only)
 				local other = GetJointOtherShape(j, sh)
 				if other and other ~= 0 then hang(GetShapeBody(other)) end
 			end
-			if not (WardrobeStripMode == "clear" and clear(sh)) then tag(sh) end
+			if not (mode == "clear" and clear(sh)) then tag(sh) end
 		end
 	end
 	for _, bone in ipairs(bones) do
@@ -334,7 +341,7 @@ local function clStrip(p, st, anim, bones, only)
 						end
 					end
 					local done = false
-					if WardrobeStripMode == "park" and not jointed then
+					if mode == "park" and not jointed then
 						local park = clParkBody(p, st)
 						if park then
 							st.slot = st.slot + 1
@@ -344,7 +351,7 @@ local function clStrip(p, st, anim, bones, only)
 						else
 							WardrobeStats.parkFail = WardrobeStats.parkFail + 1
 						end
-					elseif WardrobeStripMode == "clear" then
+					elseif mode == "clear" then
 						done = clear(sh)
 					end
 					if not done then tag(sh) end
@@ -418,7 +425,8 @@ end
 
 WardrobeDeath = "keep"            -- (TEST copies: "restore" = a dead player gets the character's own shapes back)
 
-local function clDress(p, st, anim)
+-- p: the wearer's key in the registry keys (a player id; "npc_<key>" for another mod's NPC), id: its character
+local function clDress(p, st, anim, id)
 	local wear = st.wear
 	if st.dead and WardrobeDeath == "restore" then wear = "" end
 	clUnstrip(st)
@@ -427,7 +435,6 @@ local function clDress(p, st, anim)
 		clGen(p, st)
 		return
 	end
-	local id = GetPlayerCharacter(p)
 	local items = wear == "none" and "" or wear
 	-- how clothes are reshaped to this character: the boxes of its own body (none: the template's shape as it is)
 	local own = (not WARDROBE_NOBODY[id]) and WARDROBE_BODIES[id] or nil
@@ -457,6 +464,62 @@ local function clDress(p, st, anim)
 	clGen(p, st)
 end
 
+-- Other mods' NPCs (the AI Squad's soldiers first; any mod): a client script lists them on ITS machine,
+--   inventory.npc.list          = "key1 key2"     (keys it chooses: letters, digits, _)
+--   inventory.npc.<key>.anim    = the animator handle of the character it spawned on this machine
+--   inventory.npc.<key>.char    = the character's id ("sven_lagom": the game's characters fit best)
+--   inventory.npc.<key>.wear    = item ids, as inventory.wear for a player ("" = the character as it is, "none" = the body)
+-- and every machine dresses its own copy: the character stripped to the body as a player's, each pack's parts on its
+-- bones (the registry keys under "npc_<key>": inventory.worn.npc_<key>, ...). A new or changed animator handle is
+-- dressed again; a key off the list, or a handle no longer valid, is let go. Drawing only: no armour, no stats -
+-- the NPC's own mod reads inventory.clothing.<id>.armor etc.
+local clNpcs = {}                 -- key -> the state of a player's (clPlayers) + anim
+local clNpcIx = 0
+local function clNpcTick()
+	local listed = {}
+	for _, key in ipairs(clWords(GetString("inventory.npc.list"))) do
+		listed[key] = true
+		local k = "inventory.npc." .. key
+		local anim = GetInt(k .. ".anim")
+		local st = clNpcs[key]
+		if not st then
+			clNpcIx = clNpcIx + 1
+			st = {wear = "", pelvis = 0, wait = 0, hidden = {}, parked = {}, cleared = {}, gen = 0, ix = 1000 + clNpcIx, anim = 0}
+			clNpcs[key] = st
+		end
+		local wk = "npc_" .. key
+		local valid = anim ~= 0 and IsHandleValid(anim)
+		local pelvis = valid and (GetBoneBody(anim, "pelvis") or 0) or 0
+		if anim ~= st.anim or pelvis ~= st.pelvis then
+			if st.anim ~= 0 then clUnstrip(st) end                   -- (a deleted character took its shapes with it)
+			st.anim, st.pelvis = anim, pelvis
+			st.wait = SETTLE_FRAMES
+			st.dirty = true
+		end
+		local wear = GetString(k .. ".wear")
+		if wear ~= st.wear then
+			st.wear = wear
+			st.dirty = true
+		end
+		if st.wait > 0 then
+			st.wait = st.wait - 1
+		elseif st.dirty and pelvis ~= 0 then
+			st.dirty = false
+			st.mode = WardrobeNpcStrip[key] or WardrobeNpcStripMode
+			clDress(wk, st, anim, GetString(k .. ".char"))
+		end
+	end
+	for key, st in pairs(clNpcs) do
+		if not listed[key] then
+			clUnstrip(st)
+			if st.park and IsHandleValid(st.park) then Delete(st.park) end
+			SetString("inventory.worn.npc_" .. key, "")
+			clGen("npc_" .. key, st)
+			clNpcs[key] = nil
+		end
+	end
+end
+
 function InvWearClientInit()
 	registerBodies()
 	WeaponsClientInit()
@@ -474,7 +537,7 @@ function InvWearClientTick(dt)
 		seen[p] = true
 		local st = clPlayers[p]
 		if not st then
-			st = {wear = "", pelvis = 0, wait = 0, hidden = {}, parked = {}, cleared = {}, gen = 0}
+			st = {wear = "", pelvis = 0, wait = 0, hidden = {}, parked = {}, cleared = {}, gen = 0, ix = p}
 			clPlayers[p] = st
 		end
 		local wear = wearAll["p" .. p] or ""
@@ -499,7 +562,7 @@ function InvWearClientTick(dt)
 			st.wait = st.wait - 1
 		elseif st.dirty and pelvis ~= 0 then
 			st.dirty = false
-			clDress(p, st, anim)
+			clDress(p, st, anim, GetPlayerCharacter(p))
 		end
 	end
 	for p, st in pairs(clPlayers) do
@@ -509,11 +572,20 @@ function InvWearClientTick(dt)
 			clPlayers[p] = nil
 		end
 	end
+	clNpcTick()
 	-- should anything show a hidden shape again, hide it again (twice a second)
 	local now = GetTime()
 	if now - clRetagAt > 0.5 then
 		clRetagAt = now
 		for _, st in pairs(clPlayers) do
+			for _, sh in ipairs(st.hidden) do
+				if IsHandleValid(sh) and not HasTag(sh, "invisible") then
+					SetTag(sh, "invisible")
+					WardrobeStats.retags = WardrobeStats.retags + 1
+				end
+			end
+		end
+		for _, st in pairs(clNpcs) do
 			for _, sh in ipairs(st.hidden) do
 				if IsHandleValid(sh) and not HasTag(sh, "invisible") then
 					SetTag(sh, "invisible")

@@ -21,6 +21,7 @@ its models and pictures with yours.
 | clothing or armour you can SEE on the character | [Clothing](#clothing-and-armour) | one file to copy |
 | a melee weapon with a swing (sword, axe) | [Melee weapons](#melee-weapons) | one file to copy |
 | a game mode where some players have no inventory, or tools of its own | [Game modes](#game-modes-players-without-an-inventory-and-tools-of-your-own) | nothing else |
+| NPCs of your own (spawned game characters) that wear clothing items | [Dressing your own NPCs](#dressing-your-own-npcs) | nothing else |
 
 Everything here needs only the Inventory mod. No other mod has to be installed.
 
@@ -521,6 +522,44 @@ local id = GetPlayerTool(player)
 if GetString("inventory.colors." .. id .. ".source") ~= "" then
 	DebugPrint("a " .. GetString("inventory.colors." .. id .. ".text") .. " " .. id)
 end
+```
+
+## Dressing your own NPCs
+
+A mod that draws NPCs as the game's own characters (it spawns `player/player_<character>.xml` itself, from a client
+script, on every machine) can dress them in any pack's clothing, exactly as players are dressed: the character is
+stripped to its body, the items are fitted to it and follow its bones. Write these keys from your **client** script,
+on each machine (they are that machine's own: the animator handle exists only there):
+
+| Key | Meaning |
+|---|---|
+| `inventory.npc.list` | string: your NPCs' keys, space separated (letters, digits, `_`; prefix them with your mod's name). Other mods add theirs to the same list: keep their words, change only yours. |
+| `inventory.npc.<key>.anim` | int: the animator handle of the character you spawned for that NPC (`GetEntityType(e) == "animator"` among the entities `Spawn` returned). |
+| `inventory.npc.<key>.char` | string: the character's id (`sven_lagom`): the game's characters get the clothes fitted to their own body. |
+| `inventory.npc.<key>.wear` | string: item ids, space separated, one per slot. `""` = the character as it is; `none` = the bare body. |
+
+- Change `.wear` whenever the outfit changes (a helmet off at rest): the NPC is dressed again.
+- A new animator (the NPC spawned again) is dressed again by itself; the clothes go with a deleted character.
+- The NPC's own shapes are only hidden (tagged `invisible`), not removed: they keep their weight, joints and
+  collisions, so your hit tests on them and `MakeRagdoll` work as with an undressed NPC (the body falls, the clothes
+  with it).
+- When an NPC goes for good, take its key off the list and `ClearKey("inventory.npc.<key>")`: its clothes are removed
+  and its own shapes show again.
+- The clothes' parts take the collision filter of the NPC's own shapes on each bone and follow it when you change it
+  (an NPC that players pass through, a ragdoll).
+- Only what is listed in `inventory.clothing.<id>` is drawn: check `HasKey("inventory.clothing.<id>.name")` before
+  using an item, a pack may not be installed. Packs need Inventory API 2 (`INVENTORY_API` in their
+  `inventory_api.lua`) to draw on NPCs.
+- Drawing only: no armour, no speed. Your mod applies the items' `inventory.clothing.<id>.armor` / `.mobility` /
+  `.noise` to its NPCs itself (players: `taken = damage * (1 - armor1) * (1 - armor2) ...`, see
+  [How armour works](#how-armour-works)).
+
+```lua
+-- client.tick, for each NPC character c you spawned (c.anim = its animator):
+SetInt("inventory.npc.mymod_bob.anim", c.anim)
+SetString("inventory.npc.mymod_bob.char", "sven_lagom")
+SetString("inventory.npc.mymod_bob.wear", "tac_helmet tac_carrier tac_pants tac_boots")
+-- and once: add "mymod_bob" to inventory.npc.list (keeping the other words in it)
 ```
 
 ## Checklist when something does not show up
