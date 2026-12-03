@@ -341,7 +341,27 @@ end
 
 -- The item of a list of bodies a player aims at: the one nearest the view line (within INV_AIM of it), no further
 -- than INV_REACH from the eye. Generous on purpose: a small model on the floor is hard to hit with a ray, and in
--- third person the camera's line passes beside it. -> body (0: none)
+-- third person the camera's line passes beside it. Only an item the eye can see: a wall, a floor, a closed door or
+-- a pane between them hides it (the user, 2026-12-03, Alcatraz: a key on the board behind an office wall said
+-- "E: pick up Master key: Administration" to someone facing the wall). -> body (0: none)
+local function invInSight(p, b, eye, mn, mx)
+	local c = VecLerp(mn, mx, 0.5)
+	local pts = {c, Vec(c[1], mx[2], c[3])}                 -- its middle, or the middle of its top (half sunk in a shelf)
+	for _, q in ipairs(pts) do
+		local to = VecSub(q, eye)
+		local l = VecLength(to)
+		if l < 0.3 then return true end
+		QueryRequire("physical")
+		QueryRejectPlayer(p)
+		QueryRejectBody(b)
+		local tb = GetToolBody(p)                           -- (the tool in the hands is not in the way: a rifle near the eye)
+		if tb and tb ~= 0 then QueryRejectBody(tb) end
+		local hit, d = QueryRaycast(eye, VecScale(to, 1 / l), l)
+		if not hit or d > l - 0.12 then return true end
+	end
+	return false
+end
+
 function invAimed(p, bodies)
 	local cam = GetPlayerCameraTransform(p)
 	local dir = TransformToParentVec(cam, Vec(0, 0, -1))
@@ -355,7 +375,7 @@ function invAimed(p, bodies)
 			local along = VecDot(rel, dir)
 			if along > 0 then
 				local d = VecLength(VecSub(rel, VecScale(dir, along)))
-				if d < bestD then best, bestD = bodies[i], d end
+				if d < bestD and invInSight(p, bodies[i], eye, mn, mx) then best, bestD = bodies[i], d end
 			end
 		end
 	end
