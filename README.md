@@ -26,6 +26,7 @@ On the Steam Workshop: [McPuppet Inventory System (Alpha)](https://steamcommunit
 - Open the store column with the STORE button in the inventory. Click an item to buy it; drag one of yours onto the store to sell it.
 - Every tool of the game is for sale, and so are the items of packs and other mods.
 - Your gold shows in the bottom right corner. Everyone starts with 500 gold; sell what you find for more.
+- **The host decides what the store sells:** SETTINGS in the store tab sets each item's price, takes items off sale, or limits how many can be bought per map (then SOLD OUT).
 
 ## Fingerprints
 - Every item remembers the last 3 people who handled it: without gloves, you leave your prints when you pick an item up and when you put it down (dropping it, putting it in a storage box, or dropping it when you die).
