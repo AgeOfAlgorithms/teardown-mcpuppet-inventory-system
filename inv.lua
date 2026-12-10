@@ -1125,10 +1125,22 @@ end
 -- a declared tool without a price of its own (inventory.tools.<id>.price) costs this
 local TOOL_PRICE = 1000
 
--- what the store asks for an item (-1: not sold)
-local function priceOf(id)
+-- The host's shop settings (the user, 2026-12-10: "host can adjust the price and availability of each item in the
+-- shop ... set an item as unavailable, or set an item to 3 max before it gets sold out"; one in-game menu for every
+-- pack's items): savegame.mod.shop.<id>.price (their price), .off (not sold), .stock (sold at most n per map, for the
+-- whole server) - on the host's PC, kept across maps and sessions. CT.sold[id]: sold on this map (from 0 each map).
+CT.SHOP = "savegame.mod.shop."
+CT.sold = {}
+function CT.shopKey(id, f) return CT.SHOP .. id .. "." .. f end
+
+-- what the store asks for an item (-1: not sold); base: the pack's price, without the host's settings
+local function priceOf(id, base)
 	local def = C.defs[id]
 	if not def then return -1 end
+	if not base then
+		if GetBool(CT.shopKey(id, "off")) then return -1 end
+		if HasKey(CT.shopKey(id, "price")) then return math.max(0, GetInt(CT.shopKey(id, "price"))) end
+	end
 	if HasKey("inventory.price." .. id) then return GetInt("inventory.price." .. id) end
 	if def.price then return def.price end
 	if def.kind == "tool" then
@@ -1156,8 +1168,16 @@ local function publishStock()
 		for id, def in pairs(C.defs) do
 			-- (a tool a game mode keeps for itself is not sold: Humans vs Clickers' gun and plank, made items before the
 			--  mode wrote inventory.keeptools, were offered with no picture under Items - the user, 2026-11-15)
-			local price = (def.kind == "tool" and invKeptTool(id)) and -1 or priceOf(id)
-			if price >= 0 then list[#list + 1] = {id = id, price = price} end
+			local base = (def.kind == "tool" and invKeptTool(id)) and -1 or priceOf(id, true)
+			if base >= 0 then                                        -- (off: listed for the host's settings only)
+				local e = {id = id, price = base, base = base, off = GetBool(CT.shopKey(id, "off")) or nil}
+				if HasKey(CT.shopKey(id, "price")) then e.price = math.max(0, GetInt(CT.shopKey(id, "price"))) end
+				if HasKey(CT.shopKey(id, "stock")) then
+					e.stock = math.max(0, GetInt(CT.shopKey(id, "stock")))
+					e.left = math.max(0, e.stock - (CT.sold[id] or 0))
+				end
+				list[#list + 1] = e
+			end
 		end
 	end
 	table.sort(list, function(a, b)
@@ -1168,7 +1188,10 @@ local function publishStock()
 		return a.id < b.id
 	end)
 	local sig = ""
-	for i = 1, #list do sig = sig .. list[i].id .. ":" .. list[i].price .. " " end
+	for i = 1, #list do
+		local e = list[i]
+		sig = sig .. e.id .. ":" .. e.price .. (e.off and "x" or "") .. (e.stock and (":" .. e.stock .. ":" .. e.left) or "") .. " "
+	end
 	if sig ~= stockSig or stockN == 0 then
 		stockSig, stock = sig, list
 		stockN = stockN + 1
@@ -1301,6 +1324,11 @@ local function doBuy(p, id)
 	local def = C.defs[id]
 	local price = priceOf(id)
 	if not def or price < 0 then return end
+	local limit = HasKey(CT.shopKey(id, "stock")) and GetInt(CT.shopKey(id, "stock")) or nil
+	if limit and (CT.sold[id] or 0) >= limit then
+		note(p, "Sold out")
+		return
+	end
 	local bal = balance(p)
 	if bal and bal < price then
 		note(p, "Not enough gold")
@@ -1316,6 +1344,10 @@ local function doBuy(p, id)
 	addTo(p, id, n, ammo, true, nil, true)                           -- (into the grid, not worn)
 	dirty = true
 	note(p, "Bought " .. (n > 1 and (n .. " ") or "") .. def.name)
+	if limit then
+		CT.sold[id] = (CT.sold[id] or 0) + 1
+		publishStock()                                               -- (everyone sees how many are left at once)
+	end
 end
 
 -- sell what lies at ref (the whole stack) back to the store; only with a wallet to pay into
@@ -1380,7 +1412,11 @@ local function doSell(p, ref)
 		if g and C.defs[g.id] and C.defs[g.id].takes and (g.ammo or 0) > 0 then doUnload(p, ref) end
 	end
 	local it = ref and C.get(invs[p], ref)
-	local value = invSellValue(it, it and priceOf(it.id), invSellShare())
+	local listed = it and priceOf(it.id, true) or -1                 -- (one the host took off the shelves: still
+	if it and listed >= 0 and HasKey(CT.shopKey(it.id, "price")) then  --  bought back, at the host's price)
+		listed = math.max(0, GetInt(CT.shopKey(it.id, "price")))
+	end
+	local value = invSellValue(it, listed, invSellShare())
 	if not value then
 		if it then note(p, "The store does not buy that") end
 		return
@@ -1953,6 +1989,23 @@ end
 
 function server.invBuy(p, key, id)
 	if own(p, key) and GetPlayerHealth(p) > 0 then doBuy(p, id) end
+end
+
+-- the host's shop settings (the store tab's "Shop settings"): field "price" (n; -1 = the pack's price again), "off"
+-- (1 / 0), "stock" (n per map; -1 = no limit), "reset" (all three back to the pack's)
+function server.invShopSet(p, key, id, field, n)
+	if not own(p, key) or not IsPlayerHost(p) or type(id) ~= "string" or not C.defs[id] or type(field) ~= "string" then return end
+	n = math.floor(tonumber(n) or 0)
+	if field == "price" then
+		if n < 0 then ClearKey(CT.shopKey(id, "price")) else SetInt(CT.shopKey(id, "price"), math.min(n, 999999)) end
+	elseif field == "off" then
+		if n == 1 then SetBool(CT.shopKey(id, "off"), true) else ClearKey(CT.shopKey(id, "off")) end
+	elseif field == "stock" then
+		if n < 0 then ClearKey(CT.shopKey(id, "stock")) else SetInt(CT.shopKey(id, "stock"), math.min(n, 999)) end
+	elseif field == "reset" then
+		for _, f in ipairs({"price", "off", "stock"}) do ClearKey(CT.shopKey(id, f)) end
+	end
+	publishStock()
 end
 
 function server.invShot(p, key, id, n)                               -- a joiner used n of a tool (see enforceTools)
@@ -2541,7 +2594,7 @@ function Inv.clientTick(dt)
 	if st and st.n ~= storeN then
 		storeN, storeList, storePrice, sellShare = st.n, {}, {}, st.sell or 0
 		for i, e in ipairs(st.list or {}) do
-			storeList[i] = {id = e.id, price = e.price}
+			storeList[i] = {id = e.id, price = e.price, base = e.base, off = e.off, stock = e.stock, left = e.left}
 			storePrice[e.id] = e.price
 		end
 	end
@@ -2843,6 +2896,89 @@ function invGoldUi(me)
 	UiPop()
 end
 
+-- The host's shop settings, in the store tab instead of its cells: a row per item of the category - its name, the price
+-- (- / +: 10 gold, with Shift 100; the pack's price in grey when not changed), sold or not, the stock per map
+-- (- / +; "-" = no limit, shown as what is left / the limit) and a reset. Every change goes to the host's script
+-- (server.invShopSet), which saves it and publishes the store again.
+function CT.drawShopRows(shown, page, per, x, y, w, ROW, me, drag)
+	local function send(id, field, n) ServerCall("server.invShopSet", me, myKey, id, field, n) end
+	local function button(bx, by, bw, label, on, col)
+		UiPush()
+		UiTranslate(bx, by)
+		local over = UiIsMouseInRect(bw, ROW - 8)
+		local c = col or {1, 1, 1}
+		UiColor(c[1], c[2], c[3], over and 1 or (on and 0.8 or 0.4))
+		UiRoundedRectOutline(bw, ROW - 8, 5, on and 2 or 1)
+		UiTranslate(bw / 2, (ROW - 8) / 2)
+		UiAlign("center middle")
+		UiText(label)
+		UiPop()
+		return over and InputPressed("lmb") and not drag
+	end
+	local PRICE_W, SOLD_W, STOCK_W, RESET_W, B = 120, 62, 126, 30, 26
+	local nameW = w - PRICE_W - SOLD_W - STOCK_W - RESET_W - 24
+	UiPush()
+	UiTranslate(x, y)
+	UiFont("regular.ttf", 15)
+	UiColor(1, 1, 1, 0.5)
+	UiText("ITEM")
+	UiTranslate(nameW + 6, 0)
+	UiText("PRICE")
+	UiTranslate(PRICE_W + 6, 0)
+	UiText("SOLD")
+	UiTranslate(SOLD_W + 6, 0)
+	UiText("STOCK / MAP")
+	UiPop()
+	local step = (InputDown("shift") and 100 or 10)
+	for k = 1, per do
+		local e = shown[(page - 1) * per + k]
+		if not e then break end
+		local def = C.defs[e.id]
+		local ry = y + 24 + (k - 1) * ROW
+		UiPush()
+		UiTranslate(x, ry)
+		UiColor(1, 1, 1, 0.04 + (k % 2) * 0.03)
+		UiRect(w, ROW - 4)
+		UiPop()
+		UiPush()
+		UiFont("bold.ttf", 17)
+		UiTranslate(x + 6, ry + (ROW - 4) / 2)
+		UiAlign("left middle")
+		UiColor(1, 1, 1, e.off and 0.4 or 0.95)
+		local name = def and def.name or e.id
+		while #name > 3 and UiGetTextSize(name) > nameW - 8 do name = string.sub(name, 1, #name - 2) end
+		if name ~= (def and def.name or e.id) then name = name .. ".." end
+		UiText(name)
+		UiPop()
+		UiFont("bold.ttf", 17)
+		local bx, by = x + nameW + 6, ry + 2
+		local changed = e.price ~= e.base
+		if button(bx, by, B, "-") then send(e.id, "price", math.max(0, e.price - step)) end
+		UiPush()
+		UiTranslate(bx + PRICE_W / 2, by + (ROW - 8) / 2)
+		UiAlign("center middle")
+		if changed then UiColor(1, 0.85, 0.35, 1) else UiColor(1, 1, 1, 0.6) end
+		UiText(e.price == 0 and "free" or tostring(e.price))
+		UiPop()
+		if button(bx + PRICE_W - B, by, B, "+") then send(e.id, "price", e.price + step) end
+		bx = bx + PRICE_W + 6
+		if button(bx, by, SOLD_W, e.off and "NO" or "YES", true, e.off and {1, 0.4, 0.35} or {0.5, 0.9, 0.5}) then
+			send(e.id, "off", e.off and 0 or 1)
+		end
+		bx = bx + SOLD_W + 6
+		if button(bx, by, B, "-") then send(e.id, "stock", (e.stock and e.stock > 1) and e.stock - 1 or -1) end
+		UiPush()
+		UiTranslate(bx + STOCK_W / 2, by + (ROW - 8) / 2)
+		UiAlign("center middle")
+		if e.stock then UiColor(1, 0.85, 0.35, 1) else UiColor(1, 1, 1, 0.6) end
+		UiText(e.stock and (e.left .. " / " .. e.stock) or "no limit")
+		UiPop()
+		if button(bx + STOCK_W - B, by, B, "+") then send(e.id, "stock", (e.stock or 0) + 1) end
+		bx = bx + STOCK_W + 6
+		if (changed or e.off or e.stock) and button(bx, by, RESET_W, "x", false, {1, 0.6, 0.5}) then send(e.id, "reset", 0) end
+	end
+end
+
 local function invDrawMain()
 	local me = GetLocalPlayer()
 	CT.bar = 0
@@ -2930,6 +3066,7 @@ local function invDrawMain()
 	local hasStore = #storeList > 0
 	if GetBool("inventory.test.store") then storeOpen = true end    -- (autotests)
 	if GetInt("inventory.test.storecat") > 0 then storeCat, storePage = GetInt("inventory.test.storecat"), 1 end
+	if HasKey("inventory.test.shopedit") then CT.shopEdit = GetBool("inventory.test.shopedit") end
 	if not hasStore or CT.mine then storeOpen = false end
 	local cont = CT.mine and mine.c and CT.mine or nil                 -- a container in place of the equipment
 	local fullLeft = storeOpen or cont ~= nil
@@ -3133,8 +3270,10 @@ local function invDrawMain()
 		local sx = PAD
 		-- three categories (the user, 2026-11-15): weapons and tools / clothing / items, each with its own pages
 		local shown, counts = {}, {0, 0, 0}
+		if not IsPlayerHost() then CT.shopEdit = false end
 		for _, e in ipairs(storeList) do
-			if C.defs[e.id] then                                     -- (one this machine doesn't know: not shown, not bought)
+			if C.defs[e.id] and (CT.shopEdit or not e.off) then      -- (one this machine doesn't know: not shown, not bought;
+			                                                         --  one the host took off the shelves: only in the settings)
 				local c = invStoreCat(e.id)
 				counts[c] = counts[c] + 1
 				if c == storeCat then shown[#shown + 1] = e end
@@ -3159,14 +3298,32 @@ local function invDrawMain()
 			if over and InputPressed("lmb") and not drag and not on then storeCat, storePage = c, 1 end
 			cx = cx + w + 10
 		end
+		if IsPlayerHost() and myKey then                             -- the host's shop settings (a toggle at the right)
+			UiPush()
+			UiFont("bold.ttf", 18)
+			local label = CT.shopEdit and "DONE" or "SETTINGS"
+			local w = UiGetTextSize(label) + 20
+			UiTranslate(sx + storeW - w, top + 2)
+			local over = UiIsMouseInRect(w, 28)
+			UiColor(1, 0.85, 0.35, CT.shopEdit and 1 or (over and 0.8 or 0.45))
+			UiRoundedRectOutline(w, 28, 6, CT.shopEdit and 2 or 1)
+			UiTranslate(w / 2, 14)
+			UiAlign("center middle")
+			UiText(label)
+			UiPop()
+			if over and InputPressed("lmb") and not drag then CT.shopEdit, storePage = not CT.shopEdit, 1 end
+		end
 		local ctop = top + CAT_H
 		local per = storeCols * storeRows
+		local ROW = 38
+		if CT.shopEdit then per = math.max(1, math.floor((storeRows * (step + 22) - 24) / ROW)) end
 		local pages = math.max(1, math.ceil(#shown / per))
 		if padMode and InputPressed("menu_prev") then                -- (the controller: pages, then the next category)
 			if storePage < pages then storePage = storePage + 1 else storeCat, storePage = storeCat % #STORE_CATS + 1, 1 end
 		end
 		storePage = math.max(1, math.min(storePage, pages))
-		for k = 1, per do
+		if CT.shopEdit then CT.drawShopRows(shown, storePage, per, sx, ctop, storeW, ROW, me, drag) end
+		for k = 1, CT.shopEdit and 0 or per do
 			local e = shown[(storePage - 1) * per + k]
 			if e then
 				local col, row = (k - 1) % storeCols, math.floor((k - 1) / storeCols)
@@ -3176,17 +3333,30 @@ local function invDrawMain()
 				cells[#cells + 1] = {x = sx + col * step, y = ctop + row * (step + 22), key = skey}
 				local over
 				if padMode then over = focus == skey else over = UiIsMouseInRect(CELL, CELL + 20) end
-				local can = not myMoney or myMoney >= e.price
+				local soldOut = e.left == 0
+				local can = (not myMoney or myMoney >= e.price) and not soldOut
 				UiColor(0.07, 0.08, 0.09, 0.92)
 				UiRect(CELL, CELL)
 				if over then UiColor(0.45, 0.68, 0.85, 1) else UiColor(0.28, 0.31, 0.34, 1) end
 				UiRectOutline(CELL, CELL, over and 2 or 1)
 				drawItem({id = e.id, n = 1}, can and 1 or 0.35)
+				if e.left and not soldOut then                       -- (a stock limit: how many are left on this map)
+					UiPush()
+					UiTranslate(CELL - 5, 4)
+					UiAlign("right top")
+					UiFont("bold.ttf", 14)
+					UiTextOutline(0, 0, 0, 1, 0.15)
+					UiColor(1, 1, 1, 0.9)
+					UiText(e.left .. " left")
+					UiPop()
+				end
 				UiTranslate(CELL / 2, CELL + 10)
 				UiAlign("center middle")
 				UiFont("bold.ttf", 16)
 				if can then UiColor(1, 0.85, 0.35, 1) else UiColor(1, 0.4, 0.35, 1) end
-				if not myMoney or e.price == 0 then
+				if soldOut then
+					UiText("SOLD OUT")
+				elseif not myMoney or e.price == 0 then
 					UiText("FREE")
 				else
 					drawGold(e.price, 16, "center", can and {1, 0.85, 0.35} or {1, 0.4, 0.35})

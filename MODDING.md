@@ -237,7 +237,13 @@ rack; dropped again it is loose). The body's rotation is kept. The tool's model 
 Players buy from the store column in the inventory screen, with gold coins.
 
 - **Your price** is `.price` on your tool or item (above).
-- **The host can override** any price: `SetInt("inventory.price.<id>", 250)`, or `-1` to take an item off sale.
+- **A mod can override** any price: `SetInt("inventory.price.<id>", 250)`, or `-1` to take an item off sale.
+- **The host's shop settings** (in game: the store tab's SETTINGS button, host only): for every item the store sells,
+  from any pack, the host sets its price, whether it is sold, and a stock per map (sold at most n times on this map,
+  by everyone together, then "SOLD OUT"; full again on the next map). Saved on the host's PC
+  (`savegame.mod.shop.<id>.price / .off / .stock` of the Inventory) and kept across maps and sessions; they win
+  over your `.price` and over `inventory.price.<id>`. Nothing to do in your pack: your price is the starting point,
+  and an item the host takes off sale is still bought back.
 - **Selling.** Whatever the store sells, it buys back for 60 % of its price: the player drags the item onto the
   store. A stack is sold whole. A tool with ammo sells for the share of its pack that is left (half the ammo, half
   the money). An item without a price cannot be sold. The host can change the share:

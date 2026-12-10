@@ -27,6 +27,10 @@ On the Steam Workshop: [McPuppet Inventory System (Alpha)](https://steamcommunit
 - Every tool of the game is for sale, and so are the items of packs and other mods.
 - Your gold shows in the bottom right corner. Everyone starts with 500 gold; sell what you find for more.
 
+## Fingerprints
+- Every item remembers the last 3 people who handled it: without gloves, you leave your prints when you pick an item up and when you put it down (dropping it, putting it in a storage box, or dropping it when you die).
+- Dust an item with a fingerprint kit to see who touched it, newest first; wipe it with bleach; wear gloves to leave no prints while they last. The kit, bleach and gloves come with the [**McPuppet Forensics Pack**](https://steamcommunity.com/sharedfiles/filedetails/?id=3853801734).
+
 ## Clothing and weapons packs
 The inventory has four equipment slots: head, upper body, lower body and feet. Clothes fit every character of the game, and each piece has defense, mobility and noise. The clothes and melee weapons come in packs:
 - [**McPuppet Basic Clothing Pack Vol 1**](https://steamcommunity.com/sharedfiles/filedetails/?id=3840291332): 27 pieces, from T-shirts and hoodies to full plate armour and hero costumes.
@@ -38,7 +42,7 @@ Without packs you still have the game's own tools, the store and everything else
 The host enables it; everyone downloads it when joining. The host keeps every inventory and every item in the world, so players can't cheat items into their pockets. Everyone sees what everyone wears and holds.
 
 ## For modders
-Other mods can add items, clothing and weapons, hand items out, read what players carry, pay gold, read item colours and hear melee hits, all through the registry. The guides: [MODDING.md](MODDING.md) (items, the registry API, gold, colours, melee hits), [MODDING_CLOTHING.md](MODDING_CLOTHING.md), [MODDING_WEAPONS.md](MODDING_WEAPONS.md), and an [example pack](example%20pack) to copy.
+Other mods can add items, clothing and weapons, hand items out, read what players carry, pay gold, read item colours, hear melee hits and make fingerprint tools and gloves, all through the registry. The guides: [MODDING.md](MODDING.md) (items, the registry API, gold, colours, melee hits, fingerprints), [MODDING_CLOTHING.md](MODDING_CLOTHING.md), [MODDING_WEAPONS.md](MODDING_WEAPONS.md), and an [example pack](example%20pack) to copy.
 
 **Game modes: don't keep your tools out of the inventory.** Tools in `inventory.keeptools` stay on the game's own tool bar, whose number keys clash with the inventory's hotkeys 1-9. Make them inventory items instead (declare with price -1, `inventory.give`, `inventory.use`, `inventory.take` at round end): see [MODDING.md](MODDING.md), "Game modes".
 
