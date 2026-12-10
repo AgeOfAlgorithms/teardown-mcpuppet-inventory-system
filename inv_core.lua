@@ -6,6 +6,10 @@
 -- within the grid and goes when the item leaves the grid. Places are named by a ref string: "g:12" (grid cell),
 -- "h:3" (hotkey slot), "e:head" (equipment slot), "c:2" (a cell of the container the player has open: the engine
 -- side puts the container's cells at inv.c and their number at inv.cn for the length of one move, then takes them off).
+-- Fingerprints: an instance may carry .fp = {{who = name, t = time}, ...}, the last C.FP_MAX players who took it into
+-- their hands, newest first, one entry per name. While the engine side sets inv.who = {who, t} (a player's pickup,
+-- purchase, gift, a move out of a container), what comes into that inventory is touched by them. Stacks that merge keep
+-- the newest of both; a split part keeps a copy. (The fingerprint kit and bleach: a pack's tools, inv.lua.)
 -- Interface: the global table InvCore (an included file's locals are invisible to the includer).
 
 InvCore = {}
@@ -18,6 +22,29 @@ C.CONTAINER_MAX = 216                                        -- cells a containe
 C.SLOTS = {"head", "top", "back", "legs", "feet"}            -- head, upper body, back (backpacks and other back-carried
                                                              -- gear: the user, 2026-11-21), lower body, feet; addSlot for a mod's own
 C.defs = {}
+C.FP_MAX = 3
+
+-- two print lists -> one: the newest C.FP_MAX, one per name (either may be nil; nil when empty)
+function C.fpMerge(a, b)
+	local all = {}
+	for _, l in ipairs({a or {}, b or {}}) do
+		for _, f in ipairs(l) do all[#all + 1] = f end
+	end
+	table.sort(all, function(x, y) return (x.t or 0) > (y.t or 0) end)
+	local out, seen = {}, {}
+	for _, f in ipairs(all) do
+		if f.who and not seen[f.who] and #out < C.FP_MAX then
+			seen[f.who] = true
+			out[#out + 1] = {who = f.who, t = f.t}
+		end
+	end
+	return #out > 0 and out or nil
+end
+
+-- an instance touched by who ({who = name, t = time}; nil: nobody, e.g. gloves on)
+function C.fpTouch(it, who)
+	if it and who then it.fp = C.fpMerge({who}, it.fp) end
+end
 
 -- an equipment slot a clothing mod brings (Wardrobe's slots are free strings)
 function C.addSlot(name)
@@ -136,30 +163,32 @@ end
 -- points at it.
 -- Clothing: worn at once when its slot is empty (not with noWear: a purchase, the user 2026-11-15 "don't auto equip
 -- items when bought"), else into the grid. Stackables fill their stacks first.
-function C.add(inv, id, n, ammo, noWear)
+function C.add(inv, id, n, ammo, noWear, fp)
 	local def = C.defs[id]
 	n = n or 1
 	if not def or n < 1 then return n end
+	fp = C.fpMerge(inv.who and {inv.who}, fp)                     -- (the prints it brings, and the taker's)
+	local function printed(it) if fp then it.fp = C.fpMerge(fp, it.fp) end return it end
 	if def.kind == "tool" then
 		local at = C.findTool(inv, id)
 		if at then
-			local it = C.get(inv, at)
+			local it = printed(C.get(inv, at))
 			if ammo then it.ammo = (it.ammo or 0) + ammo end
 			return 0
 		end
 		local i = firstFree(inv.g, C.GRID)
 		if not i then return n end
 		if def.takes then                                            -- a gun: its loaded rounds (0: empty, never "unlimited")
-			inv.g[i] = {id = id, n = 1, ammo = ammo or 0, load = (ammo or 0) > 0 and def.takes[1] or nil}
+			inv.g[i] = printed({id = id, n = 1, ammo = ammo or 0, load = (ammo or 0) > 0 and def.takes[1] or nil})
 		else
-			inv.g[i] = {id = id, n = 1, ammo = ammo}
+			inv.g[i] = printed({id = id, n = 1, ammo = ammo})
 		end
 		local k = firstFree(inv.h, C.HOTBAR)
 		if k then inv.h[k] = i end
 		return 0
 	end
 	if not noWear and def.kind == "clothing" and def.slot and inv.e[def.slot] == nil and isSlot(def.slot) then
-		inv.e[def.slot] = {id = id, n = 1}
+		inv.e[def.slot] = printed({id = id, n = 1})
 		n = n - 1
 	end
 	if def.stack > 1 then
@@ -169,6 +198,7 @@ function C.add(inv, id, n, ammo, noWear)
 				local put = math.min(n, def.stack - it.n)
 				it.n = it.n + put
 				n = n - put
+				printed(it)
 			end
 		end
 	end
@@ -176,7 +206,7 @@ function C.add(inv, id, n, ammo, noWear)
 		local i = firstFree(inv.g, C.GRID)
 		if not i then break end
 		local put = math.min(n, def.stack)
-		inv.g[i] = {id = id, n = put}
+		inv.g[i] = printed({id = id, n = put})
 		n = n - put
 	end
 	return n
@@ -198,7 +228,8 @@ function C.move(inv, from, to)
 		if tt == inv.h then ft[fk], tt[tk] = tt[tk], ft[fk] else ft[fk] = nil end
 		return true
 	end
-	if inv.c and (ft == inv.c or tt == inv.c) and ft ~= tt then
+	if inv.c and ft == inv.c and tt ~= inv.c and inv.who then C.fpTouch(ft[fk], inv.who) end   -- (out of a container:
+	if inv.c and (ft == inv.c or tt == inv.c) and ft ~= tt then                                 --  into their hands)
 		local r = C.crossTool(inv, ft, fk, tt, tk)
 		if r ~= nil then return r end
 	end
@@ -216,6 +247,7 @@ function C.move(inv, from, to)
 	if b and b.id == a.id and def.stack > 1 then
 		local put = math.min(a.n, def.stack - b.n)
 		if put <= 0 then return false end
+		b.fp = C.fpMerge(a.fp, b.fp)
 		b.n = b.n + put
 		a.n = a.n - put
 		if a.n == 0 then
@@ -254,6 +286,7 @@ end
 -- Returns true / false when it handled the move, nil to go on with an ordinary one.
 function C.crossTool(inv, ft, fk, tt, tk)
 	local function merge(into, it)
+		into.fp = C.fpMerge(it.fp, into.fp)
 		if it.ammo then into.ammo = (into.ammo or 0) + it.ammo end
 		if into.load == nil then into.load = it.load end
 	end
@@ -353,7 +386,7 @@ function C.take(inv, ref, n)
 	end
 	if n < 1 then return nil end
 	it.n = it.n - n
-	return {id = it.id, n = n}
+	return {id = it.id, n = n, fp = C.fpMerge(it.fp)}
 end
 
 -- Take n (nil: all) of an item id out from wherever it lies (grid cells, then what is worn): how many went. For game

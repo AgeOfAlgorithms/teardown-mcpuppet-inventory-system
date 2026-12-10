@@ -24,6 +24,7 @@ its models and pictures with yours.
 | NPCs of your own (spawned game characters) that wear clothing items | [Dressing your own NPCs](#dressing-your-own-npcs) | nothing else |
 | what any item is made of (crafting, metal detectors, weight) | [What items are made of](#what-items-are-made-of) | nothing else |
 | boxes, furniture or anything else that holds items | [Containers](#containers-boxes-and-furniture-that-hold-items) | nothing else (map makers: the Storage mod's tags are simpler) |
+| fingerprints: a kit that shows who touched an item, bleach, gloves | [Fingerprints](#fingerprints-who-touched-an-item) | nothing else |
 
 Everything here needs only the Inventory mod. No other mod has to be installed.
 
@@ -554,6 +555,36 @@ lastPicked[p] = picked
 ```
 
 Contents are kept for the map only (not yet across maps or sessions).
+
+## Fingerprints: who touched an item
+
+Every item remembers the last 3 players who took it into their hands, newest first, with the time: picked up from
+the ground, taken out of a container, bought, or given by a mod (`inventory.give`). Moving it inside your own
+inventory, wearing it or dropping it adds nothing (you are already the last). The prints travel with the item through
+the grid, the ground, containers and other players; when two stacks merge the newest 3 of both stay, a split part keeps
+a copy. They are kept on the host only and are not saved from map to map.
+
+You never read or write the prints yourself: you declare a tool that does it, and the Inventory uses it.
+
+| Key (on every machine, as for any tool) | Meaning |
+|---|---|
+| `inventory.tools.<tool>.prints = "show"` | The tool is a fingerprint kit: used on an item it shows a card "Fingerprints on <item>" with the names and how long ago ("No fingerprints" when there are none). |
+| `inventory.tools.<tool>.prints = "wipe"` | The tool is bleach: used on an item it wipes its prints ("Wiped clean: <item>"). |
+| `inventory.tools.<tool>.ammo = n` / `.spent = true` | As for any tool: n uses per item, gone after the last one. One use per application. |
+| `inventory.items.<id>.prints` | The same for a plain item (not a tool): one of the stack per use. Only by dragging (below). |
+| `inventory.items.<id>.noprints = true` / `inventory.clothing.<id>.noprints = true` | Gloves: while a player WEARS this item, what they take gets no prints. |
+| `inventory.noprints.<player> = true` (host) | While set, that player leaves no prints (a mod's own gloves: set and clear it yourself). |
+
+Using it (the Inventory does it all, on the host):
+
+- **In the inventory screen:** drag the kit or bleach onto an item in the grid, the equipment or an open container.
+  Nothing moves; the item is checked or wiped.
+- **In the world:** with the tool in the hands, click (`usetool`) at an item lying on the ground: the item looked at
+  when E would pick it up. "Aim at an item" otherwise. The item stays where it lies.
+
+Each use counts as a shot of that tool: `inventory.shots.<player>.<tool>` goes up by one (play your puff of dust or
+spray from it). The Inventory does not animate or draw the tool in the hands: register it, give it a model and tick
+`toolanimation.lua` for it as for any tool of your own (see Melee weapons / the Basic Tools Pack's blowtorch).
 
 ## For mods that react to the player's gear
 

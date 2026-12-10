@@ -80,6 +80,10 @@
 --   inventory.key.open = "i"                            (every machine) the key that opens the inventory screen
 --   inventory.screenopen = true                         (every machine, local) this player's inventory screen is open:
 --                                                       hide world labels / name tags that would draw over it
+--   inventory.tools.<tool>.prints = "show" / "wipe"     a mod's tool is a fingerprint kit / bleach: used on an item
+--                                                       (dragged onto it, or held and clicked at it in the world) it
+--                                                       shows / wipes the item's last 3 handlers; .noprints on a worn
+--                                                       item, or inventory.noprints.<p> (host): no prints (MODDING.md)
 --   inventory.hotbar.top = 157                          (every machine, local) the hotbar's top edge in UI pixels over
 --                                                       the screen's bottom (1080 high), 0 while it is not drawn:
 --                                                       hints of other mods go above it
@@ -265,6 +269,13 @@ local function nameOf(def, key)
 	end
 end
 
+-- a mod's print keys onto an item's def: .prints = "show" (a fingerprint kit) / "wipe" (bleach), .noprints (gloves)
+function invPrintKeys(def, k)
+	local pk = GetString(k .. ".prints")
+	def.prints = (pk == "show" or pk == "wipe") and pk or nil
+	def.noprints = GetBool(k .. ".noprints") or nil
+end
+
 -- the game's tools, Wardrobe's clothing, other mods' items -> InvCore.defs
 function invScanDefs()
 	local tools = ListKeys("game.tool")
@@ -284,6 +295,7 @@ function invScanDefs()
 		end
 		if C.defs[id] and HasKey(k .. ".takes") then C.defs[id].takes = takesOf(k) end
 		if C.defs[id] then
+			invPrintKeys(C.defs[id], k)
 			if not C.defs[id].name or C.defs[id].namePending then nameOf(C.defs[id], "game.tool." .. id .. ".name") end
 			-- a pack's melee weapon brings its own icon (the game has none for it): a file in that mod's folder
 			local wk = "inventory.weapons." .. id
@@ -305,6 +317,7 @@ function invScanDefs()
 	for i = 1, #worn do
 		local id = worn[i]
 		if C.defs[id] and C.defs[id].namePending then nameOf(C.defs[id], "inventory.clothing." .. id .. ".name") end
+		if C.defs[id] and C.defs[id].kind == "clothing" then invPrintKeys(C.defs[id], "inventory.clothing." .. id) end
 		if not C.defs[id] then
 			local k = "inventory.clothing." .. id
 			local slot = GetString(k .. ".slot")
@@ -331,6 +344,7 @@ function invScanDefs()
 	for i = 1, #items do
 		local id = items[i]
 		if C.defs[id] and C.defs[id].namePending then nameOf(C.defs[id], "inventory.items." .. id .. ".name") end
+		if C.defs[id] then invPrintKeys(C.defs[id], "inventory.items." .. id) end
 		if not C.defs[id] then
 			local k = "inventory.items." .. id
 			local kind = GetString(k .. ".kind")
@@ -442,6 +456,18 @@ local seq, dirty, scanT, pubT = 0, true, 0, 0
 -- mine / aim: the client's (the container I look into {id, name}, inventory.aimitem as last written)
 -- page / overBtn: the client's page of the container panel, the page button a drag is over
 local CT = {list = {}, open = {}, picked = {}, t = 0, WAIT = 10, page = 1}
+
+-- the prints a player leaves on what they take: {who = name, t = time}, nil while they wear gloves (a worn item whose
+-- mod set .noprints, or inventory.noprints.<p> set by a mod)
+function CT.who(p)
+	if GetBool("inventory.noprints." .. p) then return nil end       -- (a mod's gloves: Wardrobe's Disposable Gloves)
+	local v = invs[p]
+	for _, it in pairs(v and v.e or {}) do
+		local d = C.defs[it.id]
+		if d and d.noprints then return nil end
+	end
+	return {who = GetPlayerName(p), t = GetTime()}
+end
 local pickSnd
 local goldSnd = {}       -- coins jingling (snd/coins<i>.ogg), for gold picked up; none: pickSnd
 
@@ -486,8 +512,11 @@ end
 
 -- pick up into a player's inventory -> how many did not fit. A tool already in the wheel takes the added ammo
 -- from the instance again (the game's own count would overwrite it).
-local function addTo(p, id, n, ammo, noWear)
-	local left = C.add(inv(p), id, n, ammo, noWear)
+local function addTo(p, id, n, ammo, noWear, fp, touch)
+	local v = inv(p)
+	v.who = touch and CT.who(p) or nil
+	local left = C.add(v, id, n, ammo, noWear, fp)
+	v.who = nil
 	if live[p] then live[p][id] = nil end
 	return left
 end
@@ -603,7 +632,7 @@ local function pickUp(p, body)
 		removeWorld(body)
 		return
 	end
-	local left = addTo(p, it.id, it.n, it.ammo)
+	local left = addTo(p, it.id, it.n, it.ammo, nil, it.fp, true)
 	if left >= it.n then
 		note(p, "Inventory full")
 		return
@@ -650,7 +679,7 @@ local function giveList(p, list)
 			else
 				ammo = def.pack and (tonumber(ammo) or def.pack) or nil  -- (no ammo given: one pack)
 			end
-			local left = addTo(p, id, n, ammo)
+			local left = addTo(p, id, n, ammo, nil, nil, true)
 			dirty = true
 			while left > 0 do                                    -- no room: at the feet, a stack per body
 				local put = math.min(left, def.stack)
@@ -802,9 +831,9 @@ function CT.with(p, f)
 	local v = invs[p]
 	local cid = CT.open[p]
 	local ct = cid and CT.list[cid]
-	if ct then v.c, v.cn = ct.c, ct.slots end
+	if ct then v.c, v.cn, v.who = ct.c, ct.slots, CT.who(p) end
 	local r = f(v)
-	v.c, v.cn = nil, nil
+	v.c, v.cn, v.who = nil, nil, nil
 	if ct then CT.count(cid, ct) end
 	return r
 end
@@ -1217,7 +1246,7 @@ local function doDrop(p, ref)
 	local it = C.take(invs[p], ref)
 	if it then
 		dirty = true
-		if dropFrom(p, it) == 0 then addTo(p, it.id, it.n, it.ammo) end   -- (nothing spawned: keep it)
+		if dropFrom(p, it) == 0 then addTo(p, it.id, it.n, it.ammo, nil, it.fp) end   -- (nothing spawned: keep it)
 	end
 end
 
@@ -1276,7 +1305,7 @@ local function doBuy(p, id)
 		return
 	end
 	if bal then SetInt("inventory.gold." .. p, bal - price, true) end
-	addTo(p, id, n, ammo, true)                                      -- (into the grid, not worn)
+	addTo(p, id, n, ammo, true, nil, true)                           -- (into the grid, not worn)
 	dirty = true
 	note(p, "Bought " .. (n > 1 and (n .. " ") or "") .. def.name)
 end
@@ -1702,6 +1731,16 @@ function Inv.serverTick(dt)
 			dirty = true
 		end
 		alive[p] = isAlive
+		local held = isAlive and not off and GetPlayerTool(p)
+		local hdef = held and C.defs[held]
+		if hdef and hdef.prints and hdef.kind == "tool" and invPressed("usetool", p) then   -- a print tool in the hands:
+			local b = itemInView(p)                                  --  on the item looked at
+			if b ~= 0 and world[b] and world[b].it.id ~= INV_GOLD_ITEM then
+				CT.apply(p, v, C.findTool(v, held), world[b].it)
+			else
+				note(p, "Aim at an item")
+			end
+		end
 		if isAlive and not off and invPressed("interact", p) then
 			local b = itemInView(p)
 			if b ~= 0 then
@@ -1810,9 +1849,54 @@ function server.invNewSession(p, key)
 	dirty = true
 end
 
+-- seconds ago, for people: "just now", "40 s ago", "3 min ago", "2 h ago"
+function CT.ago(dt)
+	dt = math.max(0, dt)
+	if dt < 10 then return "just now" end
+	if dt < 60 then return math.floor(dt) .. " s ago" end
+	if dt < 3600 then return math.floor(dt / 60) .. " min ago" end
+	return math.floor(dt / 3600) .. " h ago"
+end
+
+-- A print tool (def.prints: "show" a fingerprint kit, "wipe" bleach) used by p on an instance (in their inventory, an
+-- open container, or lying in the world): its prints shown to p, or wiped. One use: a tool's ammo, else one of the
+-- stack. tool = the print item's ref in p's inventory (v: that inventory, a container attached). -> true when used.
+function CT.apply(p, v, tool, target)
+	local tit = C.get(v, tool)
+	local def = tit and C.defs[tit.id]
+	if not def or not def.prints or not target or target == tit then return false end
+	if def.kind == "tool" and tit.ammo and tit.ammo <= 0 then note(p, def.name .. " is used up") return false end
+	local name = invName(target)
+	if def.prints == "wipe" then
+		target.fp = nil
+		ClientCall(p, "client.invPrints", "Wiped clean: " .. name, "")
+	else
+		local lines = {}
+		for i, f in ipairs(target.fp or {}) do lines[i] = i .. ". " .. f.who .. "  (" .. CT.ago(GetTime() - (f.t or 0)) .. ")" end
+		ClientCall(p, "client.invPrints", "Fingerprints on " .. name,
+			#lines > 0 and table.concat(lines, "|") or "No fingerprints")
+	end
+	if def.kind == "tool" and tit.ammo then                          -- (a tool without ammo: unlimited uses)
+		tit.ammo = tit.ammo - 1
+		countUsed(p, tit.id, 1)
+		if tit.ammo <= 0 and def.spent then
+			C.take(v, C.resolve(v, tool))
+			note(p, "Out of " .. def.name)
+		end
+	elseif def.kind ~= "tool" then
+		C.take(v, tool, 1)
+	end
+	dirty = true
+	return true
+end
+
 function server.invMove(p, key, from, to)
 	if not own(p, key) or GetPlayerHealth(p) <= 0 then return end
 	if doLoad(p, from, to) then return end                          -- (ammo onto a gun: loaded)
+	if CT.with(p, function(v)                                        -- (a print tool onto an item: used on it)
+		local it = C.get(v, from)
+		return it and C.defs[it.id] and C.defs[it.id].prints and CT.apply(p, v, from, C.get(v, to))
+	end) then return end
 	if CT.with(p, function(v) return C.move(v, from, to) end) then dirty = true end   -- (c:<n>: the open container)
 end
 
@@ -2086,6 +2170,37 @@ end
 
 function client.invNote(text)
 	noteText, noteT = text, 2.5
+end
+
+-- a print tool's finding (CT.apply on the host): a title and lines ("|" between them), shown for a while
+function client.invPrints(title, lines)
+	CT.prints = {title = title, lines = {}, t = 8}
+	for l in string.gmatch(lines or "", "[^|]+") do CT.prints.lines[#CT.prints.lines + 1] = l end
+end
+
+function CT.drawPrints()
+	local pr = CT.prints
+	if not pr then return end
+	local a = math.min(1, pr.t)
+	local w, h = 520, 64 + 30 * #pr.lines
+	UiPush()
+	UiTranslate(UiCenter() - w / 2, 150)
+	UiColor(0.05, 0.06, 0.07, 0.85 * a)
+	UiRect(w, h)
+	UiColor(0.45, 0.68, 0.85, a)
+	UiRectOutline(w, h, 2)
+	UiTranslate(20, 16)
+	UiAlign("left top")
+	UiFont("bold.ttf", 24)
+	UiColor(1, 1, 1, a)
+	UiText(pr.title)
+	UiFont("regular.ttf", 22)
+	for i, l in ipairs(pr.lines) do
+		UiTranslate(0, i == 1 and 40 or 30)
+		UiColor(0.9, 0.92, 0.95, a)
+		UiText(l)
+	end
+	UiPop()
 end
 
 ----- the game's own tool bar: it shows the tools by their groups (game.tool.<id>.group, 1-6 by kind of tool), not
@@ -2373,6 +2488,10 @@ function Inv.clientTick(dt)
 		invScanDefs()
 	end
 	noteT = math.max(0, noteT - dt)
+	if CT.prints then
+		CT.prints.t = CT.prints.t - dt
+		if CT.prints.t <= 0 then CT.prints = nil end
+	end
 	local me = GetLocalPlayer()
 	-- the game's own tool bar: the engine opens it at a spawn (and a tool switch) with every tool then enabled in its
 	-- groups, before our first ticks take the tools over (the user, 2026-12-10: "I get the native equipment hotkey
@@ -3300,6 +3419,7 @@ function Inv.clientDraw()
 		goldDialog = {n = math.floor(myMoney / 2)}
 	end
 	invDrawMain()
+	if not invBlocked(GetLocalPlayer()) then CT.drawPrints() end
 	if GetInt("inventory.hotbar.top") ~= CT.bar or not HasKey("inventory.hotbar.top") then SetInt("inventory.hotbar.top", CT.bar) end
 	if not invBlocked(GetLocalPlayer()) then drawMoneyFloats() end      -- (after the window: on top)
 	if (goldDrag or goldDialog) and not invBlocked(GetLocalPlayer()) then
