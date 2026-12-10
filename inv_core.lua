@@ -8,7 +8,8 @@
 -- side puts the container's cells at inv.c and their number at inv.cn for the length of one move, then takes them off).
 -- Fingerprints: an instance may carry .fp = {{who = name, t = time}, ...}, the last C.FP_MAX players who took it into
 -- their hands, newest first, one entry per name. While the engine side sets inv.who = {who, t} (a player's pickup,
--- purchase, gift, a move out of a container), what comes into that inventory is touched by them. Stacks that merge keep
+-- purchase, gift, a move between a container and their own places), what comes into that inventory, and what they put
+-- into the container, is touched by them. Stacks that merge keep
 -- the newest of both; a split part keeps a copy. (The fingerprint kit and bleach: a pack's tools, inv.lua.)
 -- Interface: the global table InvCore (an included file's locals are invisible to the includer).
 
@@ -228,8 +229,11 @@ function C.move(inv, from, to)
 		if tt == inv.h then ft[fk], tt[tk] = tt[tk], ft[fk] else ft[fk] = nil end
 		return true
 	end
-	if inv.c and ft == inv.c and tt ~= inv.c and inv.who then C.fpTouch(ft[fk], inv.who) end   -- (out of a container:
-	if inv.c and (ft == inv.c or tt == inv.c) and ft ~= tt then                                 --  into their hands)
+	if inv.c and inv.who and (ft == inv.c) ~= (tt == inv.c) then   -- (between a container and their own: what comes out goes
+		C.fpTouch(ft[fk], inv.who)                                --  into their hands, and what goes in leaves them with
+		C.fpTouch(tt[tk], inv.who)                                --  their prints - inv.who is nil while they wear gloves)
+	end
+	if inv.c and (ft == inv.c or tt == inv.c) and ft ~= tt then
 		local r = C.crossTool(inv, ft, fk, tt, tk)
 		if r ~= nil then return r end
 	end

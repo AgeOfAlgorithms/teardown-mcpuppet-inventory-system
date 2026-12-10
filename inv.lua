@@ -459,15 +459,22 @@ local CT = {list = {}, open = {}, picked = {}, t = 0, WAIT = 10, page = 1}
 
 -- the prints a player leaves on what they take: {who = name, t = time}, nil while they wear gloves (a worn item whose
 -- mod set .noprints, or inventory.noprints.<p> set by a mod)
-function CT.who(p)
-	if GetBool("inventory.noprints." .. p) then return nil end       -- (a mod's gloves: Wardrobe's Disposable Gloves)
+function CT.gloved(p)
+	if GetBool("inventory.noprints." .. p) then return true end      -- (a mod's gloves: Wardrobe's Disposable Gloves)
 	local v = invs[p]
 	for _, it in pairs(v and v.e or {}) do
 		local d = C.defs[it.id]
-		if d and d.noprints then return nil end
+		if d and d.noprints then return true end
 	end
+	return false
+end
+function CT.who(p)
+	if CT.gloved(p) then return nil end
 	return {who = GetPlayerName(p), t = GetTime()}
 end
+-- The user (2026-12-10 10:21): without gloves an item gets the player's prints in two cases, picked up and dropped
+-- (here: put down - dropped, at death, into a container; a bleached item too). Nothing happens when gloves come off.
+function CT.leave(p, it) C.fpTouch(it, CT.who(p)) end
 local pickSnd
 local goldSnd = {}       -- coins jingling (snd/coins<i>.ogg), for gold picked up; none: pickSnd
 
@@ -1246,6 +1253,7 @@ local function doDrop(p, ref)
 	local it = C.take(invs[p], ref)
 	if it then
 		dirty = true
+		CT.leave(p, it)
 		if dropFrom(p, it) == 0 then addTo(p, it.id, it.n, it.ammo, nil, it.fp) end   -- (nothing spawned: keep it)
 	end
 end
@@ -1721,7 +1729,7 @@ function Inv.serverTick(dt)
 		end
 		if alive[p] and not isAlive and not off and not GetBool("inventory.keepondeath") then   -- died: everything where they fell
 			local all = C.takeAll(v)
-			for _, it in ipairs(all) do dropFrom(p, it, true) end
+			for _, it in ipairs(all) do CT.leave(p, it) dropFrom(p, it, true) end
 			local bal = balance(p)                                    -- ... and a share of their gold
 			local lost = bal and math.floor(bal * invDeathShare() + 0.5) or 0
 			if lost > 0 then
@@ -1849,15 +1857,6 @@ function server.invNewSession(p, key)
 	dirty = true
 end
 
--- seconds ago, for people: "just now", "40 s ago", "3 min ago", "2 h ago"
-function CT.ago(dt)
-	dt = math.max(0, dt)
-	if dt < 10 then return "just now" end
-	if dt < 60 then return math.floor(dt) .. " s ago" end
-	if dt < 3600 then return math.floor(dt / 60) .. " min ago" end
-	return math.floor(dt / 3600) .. " h ago"
-end
-
 -- A print tool (def.prints: "show" a fingerprint kit, "wipe" bleach) used by p on an instance (in their inventory, an
 -- open container, or lying in the world): its prints shown to p, or wiped. One use: a tool's ammo, else one of the
 -- stack. tool = the print item's ref in p's inventory (v: that inventory, a container attached). -> true when used.
@@ -1872,7 +1871,8 @@ function CT.apply(p, v, tool, target)
 		ClientCall(p, "client.invPrints", "Wiped clean: " .. name, "")
 	else
 		local lines = {}
-		for i, f in ipairs(target.fp or {}) do lines[i] = i .. ". " .. f.who .. "  (" .. CT.ago(GetTime() - (f.t or 0)) .. ")" end
+		for i, f in ipairs(target.fp or {}) do lines[i] = i .. ". " .. f.who end   -- (names only, newest first:
+		                                                                                     --  the user, 10:35, no times)
 		ClientCall(p, "client.invPrints", "Fingerprints on " .. name,
 			#lines > 0 and table.concat(lines, "|") or "No fingerprints")
 	end

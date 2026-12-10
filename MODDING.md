@@ -560,19 +560,24 @@ Contents are kept for the map only (not yet across maps or sessions).
 
 Every item remembers the last 3 players who took it into their hands, newest first, with the time: picked up from
 the ground, taken out of a container, bought, or given by a mod (`inventory.give`). Moving it inside your own
-inventory, wearing it or dropping it adds nothing (you are already the last). The prints travel with the item through
-the grid, the ground, containers and other players; when two stacks merge the newest 3 of both stay, a split part keeps
-a copy. They are kept on the host only and are not saved from map to map.
+inventory or wearing it adds nothing. Putting it down (dropped, dropped at death, put into a container) touches it
+too: so an item wiped with bleach while carried and then dropped bare-handed has the player's prints again. The prints
+travel with the item through the grid, the ground, containers and other players; when two stacks merge the newest 3 of
+both stay, a split part keeps a copy. They are kept on the host only and are not saved from map to map.
+
+Gloves (either key below): while they last the player leaves no prints, picking up or putting down. What they carried
+before keeps the prints it has. Nothing happens when the gloves come off: an item picked up in gloves gets its wearer's
+prints only when they put it down bare-handed later.
 
 You never read or write the prints yourself: you declare a tool that does it, and the Inventory uses it.
 
 | Key (on every machine, as for any tool) | Meaning |
 |---|---|
-| `inventory.tools.<tool>.prints = "show"` | The tool is a fingerprint kit: used on an item it shows a card "Fingerprints on <item>" with the names and how long ago ("No fingerprints" when there are none). |
+| `inventory.tools.<tool>.prints = "show"` | The tool is a fingerprint kit: used on an item it shows a card "Fingerprints on <item>" with the names, newest first, no times ("No fingerprints" when there are none). |
 | `inventory.tools.<tool>.prints = "wipe"` | The tool is bleach: used on an item it wipes its prints ("Wiped clean: <item>"). |
 | `inventory.tools.<tool>.ammo = n` / `.spent = true` | As for any tool: n uses per item, gone after the last one. One use per application. |
 | `inventory.items.<id>.prints` | The same for a plain item (not a tool): one of the stack per use. Only by dragging (below). |
-| `inventory.items.<id>.noprints = true` / `inventory.clothing.<id>.noprints = true` | Gloves: while a player WEARS this item, what they take gets no prints. |
+| `inventory.items.<id>.noprints = true` / `inventory.clothing.<id>.noprints = true` | Gloves: while a player WEARS this item, they leave no prints (above). |
 | `inventory.noprints.<player> = true` (host) | While set, that player leaves no prints (a mod's own gloves: set and clear it yourself). |
 
 Using it (the Inventory does it all, on the host):
