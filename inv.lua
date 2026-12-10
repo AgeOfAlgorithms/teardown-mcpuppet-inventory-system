@@ -80,6 +80,9 @@
 --   inventory.key.open = "i"                            (every machine) the key that opens the inventory screen
 --   inventory.screenopen = true                         (every machine, local) this player's inventory screen is open:
 --                                                       hide world labels / name tags that would draw over it
+--   inventory.hotbar.top = 157                          (every machine, local) the hotbar's top edge in UI pixels over
+--                                                       the screen's bottom (1080 high), 0 while it is not drawn:
+--                                                       hints of other mods go above it
 --   inventory.keep = "session" / "map"                  (synced) the host's option: kept until NEW SESSION, or reset
 --                                                       with every map / mode change
 --   inventory.session = "s<n>"                          (synced) changes whenever the kept inventories start over
@@ -113,6 +116,21 @@
 --                                                       enabled / disabled / put away - the mod that hands them out runs them
 --   inventory.sell = 0..1                               (host) the share of its price an item sells back for
 --                                                       (0.6 when unset; 0: no selling)
+--   inventory.container.<cid>.slots = n / .name = text  (host) a container another mod declares (cid: letters,
+--                                                       digits, _; at most C.CONTAINER_MAX = 216 cells, 36 a page; the Storage mod's
+--                                                       boxes and furniture). Its contents live here, on the host.
+--   inventory.container.<cid>.put = "id[:n[:ammo]] ..." (host) items put in (read and cleared; what does not fit,
+--                                                       or is still unknown after 10 s, goes to .full as "id:n ...")
+--   inventory.container.<cid>.spill = "x,y,z"           (host) everything in it dropped there; the container forgotten
+--                                                       (the whole inventory.container.<cid> cleared)
+--   inventory.container.<cid>.count = n                 (host, written here) items inside (a stack counts once)
+--   inventory.open.<player> = cid                       (host) opens that player's screen with the container in place
+--                                                       of the equipment; cleared here when they close it, die, are
+--                                                       blocked or leave; the other mod clears it to shut the screen
+--   inventory.picked.<player> = n                       (host, written here) +1 on every E press that hit an item lying
+--                                                       in the world (taken, or "Inventory full"): a mod that also
+--                                                       acts on E lets the pickup win (MODDING.md)
+--   inventory.aimitem = true                            (every machine, local) this player's "E: pick up" hint shows
 --
 -- Clients are not trusted: the engine does not tell a server function who called it, so every request carries the
 -- caller's key, a random string the host sent to that player alone (ClientCall to one player); a request for
@@ -417,6 +435,13 @@ local keys = {}          -- player -> the secret that player's requests must car
 local money = {}         -- player -> the gold coins last published (false: the store is free)
 local stock, stockSig, stockN = {}, "", 0   -- the store's list {id, price}, what it was built from, its number
 local seq, dirty, scanT, pubT = 0, true, 0, 0
+-- containers (one table: the file is at Lua 5.1's 200 locals): list = container id -> {slots, name, c = cells,
+-- count = the .count written, later = held words}; open = player -> the container id they look into
+-- (inventory.open.<player>); picked = player -> E presses that hit an item (inventory.picked.<player>); t = s until
+-- the next look at every container's .put / .spill; WAIT = s words of a .put whose item is not known yet are held;
+-- mine / aim: the client's (the container I look into {id, name}, inventory.aimitem as last written)
+-- page / overBtn: the client's page of the container panel, the page button a drag is over
+local CT = {list = {}, open = {}, picked = {}, t = 0, WAIT = 10, page = 1}
 local pickSnd
 local goldSnd = {}       -- coins jingling (snd/coins<i>.ogg), for gold picked up; none: pickSnd
 
@@ -636,6 +661,154 @@ local function giveList(p, list)
 	end
 	return later
 end
+----- containers (inventory.container.*: the Storage mod's boxes and furniture; the panel and the moves are ours, so a
+----- move between a container and the grid is one host step - nothing lost or doubled)
+function CT.key(cid) return "inventory.container." .. cid end
+
+-- the container's table, its declaration read again (nil: not declared, or a cid that is no key name)
+function CT.get(cid)
+	if type(cid) ~= "string" or not string.match(cid, "^[%w_]+$") then return nil end
+	local k = CT.key(cid)
+	local n = math.floor(GetInt(k .. ".slots"))
+	local ct = CT.list[cid]
+	if n < 1 then return nil end
+	if not ct then
+		ct = {c = {}, count = -1}
+		CT.list[cid] = ct
+	end
+	ct.slots = math.min(C.CONTAINER_MAX, n)
+	local name = GetString(k .. ".name")
+	ct.name = name ~= "" and string.gsub(name, "_", " ") or invPrettyId(cid)
+	return ct
+end
+
+function CT.count(cid, ct)
+	local n = 0
+	for i = 1, C.CONTAINER_MAX do
+		if ct.c[i] then n = n + 1 end
+	end
+	local k = CT.key(cid) .. ".count"                               -- (against the registry, not a cache: in the Storage
+	if n ~= ct.count or not HasKey(k) or GetInt(k) ~= n then          --  session's first game run, 2026-12-09, it read 0
+		ct.count = n                                                  --  with a stack inside after a player's move)
+		SetInt(k, n)
+	end
+end
+
+-- one instance into the container's cells: stacks first, then free cells -> how many did not fit
+function CT.add(ct, id, n, ammo)
+	local def = C.defs[id]
+	if def.kind == "tool" then
+		for i = 1, ct.slots do
+			if not ct.c[i] then
+				ct.c[i] = {id = id, n = 1, ammo = ammo, load = def.takes and (ammo or 0) > 0 and def.takes[1] or nil}
+				if def.takes and not ammo then ct.c[i].ammo = 0 end
+				n = n - 1
+				if n < 1 then return 0 end
+			end
+		end
+		return n
+	end
+	for i = 1, ct.slots do
+		local it = ct.c[i]
+		if n > 0 and it and it.id == id and it.n < def.stack then
+			local put = math.min(n, def.stack - it.n)
+			it.n, n = it.n + put, n - put
+		end
+	end
+	for i = 1, ct.slots do
+		if n > 0 and not ct.c[i] then
+			local put = math.min(n, def.stack)
+			ct.c[i] = {id = id, n = put}
+			n = n - put
+		end
+	end
+	return n
+end
+
+-- a .put list ("id[:n[:ammo]] ..."): in, or onto .full; words of unknown items held until CONT_WAIT has passed
+function CT.put(cid, ct, list, late)
+	local full, later = {}, nil
+	for word in string.gmatch(list, "%S+") do
+		local id, n, ammo = string.match(word, "^([^:]+):?(%d*):?(%d*)$")
+		local def = id and C.defs[id]
+		n = tonumber(n) or 1
+		if id and not def then
+			if late and GetTime() >= late then full[#full + 1] = id .. ":" .. n else later = (later and later .. " " or "") .. word end
+		elseif def and n > 0 then
+			if def.kind == "tool" then ammo = tonumber(ammo) or (not def.takes and def.pack) or nil
+			else ammo = nil end
+			local left = CT.add(ct, id, n, ammo)
+			if left > 0 then full[#full + 1] = id .. ":" .. left end
+			dirty = true
+		end
+	end
+	ct.later = later and {list = later, untilT = late or GetTime() + CT.WAIT} or nil
+	if #full > 0 then
+		local k = CT.key(cid) .. ".full"
+		local was = GetString(k)
+		SetString(k, (was ~= "" and was .. " " or "") .. table.concat(full, " "))
+	end
+	CT.count(cid, ct)
+end
+
+-- everything out at x,y,z, the container forgotten; whoever looked into it has their screen shut
+function CT.spill(cid, at)
+	local x, y, z = string.match(at, "(%-?[%d%.]+),(%-?[%d%.]+),(%-?[%d%.]+)")
+	local ct = CT.list[cid]
+	if ct and x then
+		local pos = Vec(tonumber(x), tonumber(y), tonumber(z))
+		for i = 1, C.CONTAINER_MAX do
+			local it = ct.c[i]
+			if it then
+				local a = math.random() * 6.2832
+				spawnItem(it, Transform(VecAdd(pos, Vec(math.cos(a) * 0.2, 0.1, math.sin(a) * 0.2))),
+					Vec(math.cos(a) * 1.2, 2, math.sin(a) * 1.2))
+			end
+		end
+	end
+	CT.list[cid] = nil
+	ClearKey(CT.key(cid))
+	for p, c in pairs(CT.open) do
+		if c == cid then
+			CT.open[p] = nil
+			ClearKey("inventory.open." .. p)
+		end
+	end
+	dirty = true
+end
+
+-- a container's .spill / .put (and held words)
+function CT.poll(cid)
+	local k = CT.key(cid)
+	local ct = CT.list[cid]
+	if HasKey(k .. ".put") then
+		local list = GetString(k .. ".put")
+		ClearKey(k .. ".put")
+		ct = CT.get(cid)
+		if ct then
+			if ct.later then list = ct.later.list .. " " .. list end
+			CT.put(cid, ct, list, ct.later and ct.later.untilT)
+		end
+	elseif ct and ct.later then
+		CT.put(cid, ct, ct.later.list, ct.later.untilT)
+	end
+	if HasKey(k .. ".spill") then                                   -- (after .put: a container that breaks before anyone
+		CT.spill(cid, GetString(k .. ".spill"))                     --  opened it drops its start items too)
+	end
+end
+
+-- f(inventory) with the player's open container attached as c:<n> (inv_core.lua), taken off again after
+function CT.with(p, f)
+	local v = invs[p]
+	local cid = CT.open[p]
+	local ct = cid and CT.list[cid]
+	if ct then v.c, v.cn = ct.c, ct.slots end
+	local r = f(v)
+	v.c, v.cn = nil, nil
+	if ct then CT.count(cid, ct) end
+	return r
+end
+
 local GIVE_WAIT = 10     -- s a gift of an item not known yet is held for (its mod may define it a moment later)
 local giveLater = {}     -- player -> {list = words, untilT = time}
 local ready = {}         -- player -> inventory.ready.<p> written (the kept inventory back, the counts published)
@@ -1369,6 +1542,9 @@ function Inv.serverInit()
 	ClearKey("inventory.boost")
 	ClearKey("inventory.ammo")
 	ClearKey("inventory.shots")
+	ClearKey("inventory.open")
+	ClearKey("inventory.picked")
+	CT.list, CT.open, CT.picked = {}, {}, {}
 	pickSnd = LoadSound("tool_pickup.ogg")
 	goldSnd = {}                                                    -- picked-up gold: coins jingling (the user, 2026-12-01)
 	for i = 0, 7 do
@@ -1420,6 +1596,15 @@ function Inv.serverTick(dt)
 	end
 	InvScatter.serverTick(dt, function(n, t) return spawnItem({id = INV_GOLD_ITEM, n = n}, t) end,   -- gold lying around the map
 		function(b) return world[b] == nil or not IsHandleValid(b) end, removeWorld)
+	CT.t = CT.t - dt
+	if CT.t <= 0 then                                               -- containers: .put / .spill, 4 times a second
+		CT.t = 0.25
+		for _, cid in ipairs(ListKeys("inventory.container")) do CT.poll(cid) end
+		for cid, ct in pairs(CT.list) do                          -- (held words of a container not polled above;
+			if ct.later and not HasKey(CT.key(cid) .. ".slots") then ct.later = nil end   --  .count checked again)
+			if HasKey(CT.key(cid) .. ".slots") then CT.count(cid, ct) end
+		end
+	end
 	local here = {}
 	for _, p in ipairs(GetAllPlayers()) do
 		here[p] = true
@@ -1519,7 +1704,24 @@ function Inv.serverTick(dt)
 		alive[p] = isAlive
 		if isAlive and not off and invPressed("interact", p) then
 			local b = itemInView(p)
-			if b ~= 0 then pickUp(p, b) end
+			if b ~= 0 then
+				CT.picked[p] = (CT.picked[p] or 0) + 1                   -- (a mod that also acts on E: the pickup wins)
+				SetInt("inventory.picked." .. p, CT.picked[p])
+				pickUp(p, b)
+			end
+		end
+		do                                                           -- the container another mod opened for them
+			local wantC = GetString("inventory.open." .. p)
+			local cid = nil
+			if wantC ~= "" and isAlive and not off then
+				if CT.get(wantC) then
+					cid = wantC
+					CT.poll(wantC)
+					if not CT.list[wantC] then cid = nil end      -- (spilled just now)
+				end
+			end
+			if wantC ~= "" and not cid then ClearKey("inventory.open." .. p) end
+			if CT.open[p] ~= cid then CT.open[p], dirty = cid, true end
 		end
 		enforceTools(p, v, isAlive)
 		if not off then punchTick(p, isAlive) end
@@ -1548,6 +1750,9 @@ function Inv.serverTick(dt)
 			ClearKey("inventory.ready." .. p)
 			metalN[p] = nil
 			ClearKey("inventory.metal." .. p)
+			CT.open[p], CT.picked[p] = nil, nil
+			ClearKey("inventory.open." .. p)
+			ClearKey("inventory.picked." .. p)
 			dirty = true
 		end
 	end
@@ -1562,6 +1767,12 @@ function Inv.serverTick(dt)
 		for p, v in pairs(invs) do
 			out.p["p" .. p] = C.copy(v)
 			out.p["p" .. p].money = money[p] or nil
+			local ct = CT.open[p] and CT.list[CT.open[p]]
+			if ct then                                               -- (the container they look into: its cells)
+				local o = out.p["p" .. p]
+				o.c = C.copy({g = ct.c, h = {}, e = {}}).g
+				o.cn, o.cname, o.cid = ct.slots, ct.name, CT.open[p]
+			end
 			publishCounts(p, v)
 			if InvKeep.claimed(p) and not ready[p] then              -- (other mods: the kept inventory is back and counted)
 				ready[p] = true
@@ -1577,6 +1788,8 @@ function Inv.serverDestroy()
 	ClearKey("inventory.count")
 	ClearKey("inventory.ready")
 	ClearKey("inventory.metal")
+	ClearKey("inventory.open")
+	ClearKey("inventory.picked")
 end
 
 -- A client's requests: its player id, its key (see the top), then what it asks. A place is a ref of inv_core.lua.
@@ -1600,7 +1813,7 @@ end
 function server.invMove(p, key, from, to)
 	if not own(p, key) or GetPlayerHealth(p) <= 0 then return end
 	if doLoad(p, from, to) then return end                          -- (ammo onto a gun: loaded)
-	if C.move(invs[p], from, to) then dirty = true end
+	if CT.with(p, function(v) return C.move(v, from, to) end) then dirty = true end   -- (c:<n>: the open container)
 end
 
 -- the share of a player's gold dropped where they die: inventory.deathloss (host, 0..1: a game mode's), else the mod's
@@ -1629,11 +1842,11 @@ function server.invUnload(p, key, ref)                               -- (a doubl
 end
 
 function server.invQuick(p, key, ref)
-	if own(p, key) and GetPlayerHealth(p) > 0 and C.quick(invs[p], ref) then dirty = true end
+	if own(p, key) and GetPlayerHealth(p) > 0 and CT.with(p, function(v) return C.quick(v, ref) end) then dirty = true end
 end
 
 function server.invDrop(p, key, ref)
-	if own(p, key) and GetPlayerHealth(p) > 0 then doDrop(p, ref) end
+	if own(p, key) and GetPlayerHealth(p) > 0 then CT.with(p, function() doDrop(p, ref) end) end
 end
 
 function server.invSelect(p, key, k)
@@ -1641,7 +1854,13 @@ function server.invSelect(p, key, k)
 end
 
 function server.invScreen(p, key, isOpen)                           -- (their screen is open: clicks there are no punches)
-	if own(p, key) then screenOpen[p] = isOpen == true or nil end
+	if not own(p, key) then return end
+	screenOpen[p] = isOpen == true or nil
+	if isOpen ~= true and CT.open[p] then                              -- (closed: out of the container)
+		CT.open[p] = nil
+		ClearKey("inventory.open." .. p)
+		dirty = true
+	end
 end
 
 function server.invSell(p, key, ref)
@@ -2155,6 +2374,12 @@ function Inv.clientTick(dt)
 	end
 	noteT = math.max(0, noteT - dt)
 	local me = GetLocalPlayer()
+	-- the game's own tool bar: the engine opens it at a spawn (and a tool switch) with every tool then enabled in its
+	-- groups, before our first ticks take the tools over (the user, 2026-12-10: "I get the native equipment hotkey
+	-- picker as well as inventory mod hotkey UI when I first start up the session"). Our bar is the one: keep it shut.
+	if not invBlocked(me) and GetBool("game.player.toolselect") and not GetBool("inventory.test.gamebar") then
+		SetBool("game.player.toolselect", false)
+	end
 	seenT = seenT - dt
 	if seenT <= 0 then
 		seenT = 0.5
@@ -2168,11 +2393,24 @@ function Inv.clientTick(dt)
 		end
 		seen = invAimed(me, list)
 	end
+	if CT.aim ~= (seen ~= 0) then                                  -- (local: a mod's own E hint stands back)
+		CT.aim = seen ~= 0
+		SetBool("inventory.aimitem", CT.aim)
+	end
 	local s = shared.inv
 	if s and s.n ~= seenN then
 		seenN = s.n
 		local v = s.p and s.p["p" .. me]
-		mine = v and C.copy({g = v.g or {}, h = v.h or {}, e = v.e or {}}) or C.new()
+		mine = v and C.copy({g = v.g or {}, h = v.h or {}, e = v.e or {}, c = v.c, cn = v.cn}) or C.new()
+		local cid = v and v.c and v.cid or nil                      -- a container opened for me: the screen with it
+		if cid ~= (CT.mine and CT.mine.id) then
+			if cid then
+				open, storeOpen, drag, CT.page, CT.openedT = true, false, nil, 1, GetTime()
+			elseif open then
+				open, drag = false, nil
+			end
+		end
+		CT.mine = cid and {id = cid, name = v.cname or cid} or nil
 		myMoney = v and v.money or nil
 		if myMoney and moneySeen and myMoney ~= moneySeen then         -- a change: "+150" / "-50" floats up from the gold
 			moneyFloats[#moneyFloats + 1] = {d = myMoney - moneySeen, t = GetTime()}
@@ -2202,6 +2440,9 @@ function Inv.clientTick(dt)
 		drag = nil
 	elseif open and InputPressed("pause") then
 		open, drag = false, nil
+	elseif open and CT.mine and GetTime() - (CT.openedT or 0) > 0.3 and invPressed("interact") and not goldDialog
+		and not GetBool("proxchat.typing." .. me) then             -- (E shuts a container's panel: the user, asked by
+		open, drag = false, nil                                      --  the Storage session; it shuts on the cleared key)
 	end
 	-- hotkeys 1-9: the slot's tool into the hands (the host does it)
 	if not open and myKey and GetPlayerHealth(me) > 0 and not GetBool("proxchat.typing." .. me) then
@@ -2485,6 +2726,7 @@ end
 
 local function invDrawMain()
 	local me = GetLocalPlayer()
+	CT.bar = 0
 	if invBlocked(me) then return end                                -- (inventory.block: nothing of ours on screen)
 	if noteT > 0 then
 		UiPush()
@@ -2511,6 +2753,7 @@ local function invDrawMain()
 		-- inventory")
 		if GetPlayerHealth(me) > 0 then
 			drawHotbar()
+			CT.bar = math.ceil(CELL * BAR_SCALE + BAR_UP)               -- (its top, UI pixels over the bottom edge)
 			if myMoney then                                          -- (gold coins, over the key hint)
 				UiPush()
 				UiTranslate(UiWidth() - 36, UiHeight() - 36 - 54)
@@ -2568,7 +2811,9 @@ local function invDrawMain()
 	local hasStore = #storeList > 0
 	if GetBool("inventory.test.store") then storeOpen = true end    -- (autotests)
 	if GetInt("inventory.test.storecat") > 0 then storeCat, storePage = GetInt("inventory.test.storecat"), 1 end
-	if not hasStore then storeOpen = false end
+	if not hasStore or CT.mine then storeOpen = false end
+	local cont = CT.mine and mine.c and CT.mine or nil                 -- a container in place of the equipment
+	local fullLeft = storeOpen or cont ~= nil
 	-- the store is a tab in place of the equipment (the user, 2026-11-15: "so it saves space"): as many columns as fit
 	-- the player's panel, and rows over the grid's height less the page row
 	local storeCols = math.max(1, math.floor((leftW + GAP) / step))
@@ -2582,8 +2827,8 @@ local function invDrawMain()
 	local x0, y0 = UiCenter() - W / 2, UiMiddle() - H / 2
 	panelRect = {x0, y0, W, H}
 	local hover = nil
-	if storeOpen then
-		avatar = nil                                                 -- (no window: the store covers it)
+	if fullLeft then
+		avatar = nil                                                 -- (no window: the store or the container covers it)
 	else
 		avatar = {cx = x0 + avX + avW / 2, cy = y0 + top + avH / 2, h = avH, sw = UiWidth(), sh = UiHeight()}
 		avatarMeasure(me)
@@ -2594,7 +2839,7 @@ local function invDrawMain()
 	UiAlign("left top")
 	-- the panel, with a window in it: the camera looks at my own character through it (Inv.clientTick)
 	UiColor(0.03, 0.04, 0.05, 0.9)
-	if storeOpen then
+	if fullLeft then
 		UiRect(W, H)
 	else
 		UiRect(W, top)
@@ -2626,9 +2871,9 @@ local function invDrawMain()
 		UiPop()
 		return w, over and InputPressed("lmb") and not drag
 	end
-	local tw, hit = tab(PAD, "EQUIPMENT", not storeOpen)
+	local tw, hit = tab(PAD, cont and string.upper(cont.name) or "EQUIPMENT", not storeOpen)
 	if hit then storeOpen = false end
-	if hasStore then
+	if hasStore and not cont then
 		local _, hit2 = tab(PAD + tw + 36, "STORE", storeOpen)
 		if hit2 then storeOpen = true end
 		if padMode and InputPressed("menu_next") and not drag then storeOpen = not storeOpen end
@@ -2663,7 +2908,7 @@ local function invDrawMain()
 	UiPop()
 
 	-- equipment: the slots head to feet, left of the avatar (a mod's extra slots in further columns)
-	for i = 1, storeOpen and 0 or nSlots do
+	for i = 1, fullLeft and 0 or nSlots do
 		local slot = C.SLOTS[i]
 		local col, row = math.floor((i - 1) / eRows), (i - 1) % eRows
 		hover = drawCell("e:" .. slot, PAD + col * step, top + row * step, SLOT_NAMES[slot] or slot) or hover
@@ -2671,7 +2916,7 @@ local function invDrawMain()
 	-- what is worn adds up to, right of the avatar
 	local st = C.stats(mine)
 	local lines = {{"DEFENCE", math.floor(st.defense * 100 + 0.5) .. "%"}, {"IMMUNITY", tostring(math.floor(st.defense * 100 * (WARDROBE_IMMUNITY or 0.2) + 0.5))}, {"MOBILITY", pctText(st.mobility - 1, true)}, {"NOISE", pctText(st.noise - 1, true)}, {"SWIMMING", pctText(st.swim - 1, true)}}
-	for i = 1, storeOpen and 0 or #lines do
+	for i = 1, fullLeft and 0 or #lines do
 		UiPush()
 		UiTranslate(avX + avW + 20, top + (i - 1) * 96 + 8)
 		UiColor(1, 1, 1, 0.6)
@@ -2700,6 +2945,55 @@ local function invDrawMain()
 	for i = 1, C.GRID do
 		local col, row = (i - 1) % cols, math.floor((i - 1) / cols)
 		hover = drawCell("g:" .. i, gx + col * step, top + row * step) or hover
+	end
+
+	-- the container another mod opened for me (the Storage mod's furniture): its cells where the equipment was
+	if cont then                                                     -- (pages of storeCols x rows: c:<n> counts on through them)
+		local cn = math.min(mine.cn or 0, C.CONTAINER_MAX)
+		local pcols = math.min(storeCols, 6)                        -- (36 a page, 6 x 6, however wide the panel)
+		local per = pcols * rows
+		local pages = math.max(1, math.ceil(cn / per))
+		if padMode and not drag and InputPressed("menu_next") then CT.page = CT.page % pages + 1 end
+		if padMode and not drag and InputPressed("menu_prev") then CT.page = (CT.page - 2) % pages + 1 end
+		CT.page = math.max(1, math.min(CT.page, pages))
+		for k = 1, per do
+			local i = (CT.page - 1) * per + k
+			if i > cn then break end
+			local col, row = (k - 1) % pcols, math.floor((k - 1) / pcols)
+			hover = drawCell("c:" .. i, PAD + col * step, top + row * step) or hover
+		end
+		if pages > 1 then                                            -- the pager, right in the header; a drag held over
+			local px = PAD + pcols * step - GAP - 150               --  a button turns the page (carry an item over)
+			local over = nil
+			local function pageButton(x, label, to)
+				UiPush()
+				UiTranslate(px + x, 20)
+				local on = UiIsMouseInRect(36, 34)
+				UiColor(1, 1, 1, on and 1 or 0.55)
+				UiRoundedRectOutline(36, 34, 6, 2)
+				UiTranslate(18, 17)
+				UiAlign("center middle")
+				UiFont("bold.ttf", 22)
+				UiText(label)
+				UiPop()
+				if on then
+					over = label
+					if (InputPressed("lmb") and not drag) or (drag and not padMode and CT.overBtn ~= label) then
+						CT.page = (to - 1) % pages + 1
+					end
+				end
+			end
+			pageButton(0, "<", CT.page - 1)
+			pageButton(114, ">", CT.page + 1)
+			UiPush()
+			UiTranslate(px + 75, 37)
+			UiAlign("center middle")
+			UiFont("bold.ttf", 20)
+			UiColor(1, 1, 1, 0.6)
+			UiText(CT.page .. " / " .. pages)
+			UiPop()
+			CT.overBtn = over
+		end
 	end
 
 	-- gold, in the header (none: the store is free); dragged out of the window: a slider for how much to drop
@@ -2838,9 +3132,17 @@ local function invDrawMain()
 	do
 		UiColor(1, 1, 1, 0.45)
 		if padMode then
-			UiText(drag and "A: put here (on the store: sell)   X: drop it   B: put back" or "A: take / buy   X: wear / hotkey   B: close   bumpers: store, its pages")
+			if cont then
+				UiText(drag and "A: put here   X: drop it   B: put back" or "A: take   X: move across   B: close   bumpers: pages")
+			else
+				UiText(drag and "A: put here (on the store: sell)   X: drop it   B: put back" or "A: take / buy   X: wear / hotkey   B: close   bumpers: store, its pages")
+			end
 		else
-			UiText("Drag to move   Drag onto a hotkey, or 1-" .. C.HOTBAR .. " over an item: its hotkey   Right-click: wear / hotkey   Drag out: drop   Drag onto the store: sell   " .. string.upper(INV_KEY) .. ": close")
+			if cont then
+				UiText("Drag to move   Right-click: move across   Drag onto a hotkey, or 1-" .. C.HOTBAR .. " over an item: its hotkey   Drag out: drop   E / " .. string.upper(INV_KEY) .. ": close")
+			else
+				UiText("Drag to move   Drag onto a hotkey, or 1-" .. C.HOTBAR .. " over an item: its hotkey   Right-click: wear / hotkey   Drag out: drop   Drag onto the store: sell   " .. string.upper(INV_KEY) .. ": close")
+			end
 		end
 	end
 	UiPop()
@@ -2998,6 +3300,7 @@ function Inv.clientDraw()
 		goldDialog = {n = math.floor(myMoney / 2)}
 	end
 	invDrawMain()
+	if GetInt("inventory.hotbar.top") ~= CT.bar or not HasKey("inventory.hotbar.top") then SetInt("inventory.hotbar.top", CT.bar) end
 	if not invBlocked(GetLocalPlayer()) then drawMoneyFloats() end      -- (after the window: on top)
 	if (goldDrag or goldDialog) and not invBlocked(GetLocalPlayer()) then
 		UiPush()

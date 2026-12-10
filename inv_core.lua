@@ -4,7 +4,8 @@
 -- item. A hotkey slot holds no item: it is a POINTER, the number of the grid cell whose item it uses (a tool or a
 -- consumable; one slot per item at most). The item stays in the grid; a pointer follows its item when that moves
 -- within the grid and goes when the item leaves the grid. Places are named by a ref string: "g:12" (grid cell),
--- "h:3" (hotkey slot), "e:head" (equipment slot).
+-- "h:3" (hotkey slot), "e:head" (equipment slot), "c:2" (a cell of the container the player has open: the engine
+-- side puts the container's cells at inv.c and their number at inv.cn for the length of one move, then takes them off).
 -- Interface: the global table InvCore (an included file's locals are invisible to the includer).
 
 InvCore = {}
@@ -13,6 +14,7 @@ local C = InvCore
 C.GRID = 42                                                  -- 7 x 6
 C.COLS = 7
 C.HOTBAR = 9                                                 -- hotkey slots 1-9: the tools they point at are the game's wheel
+C.CONTAINER_MAX = 216                                        -- cells a container may have (pages of 6 x 6 in its panel)
 C.SLOTS = {"head", "top", "back", "legs", "feet"}            -- head, upper body, back (backpacks and other back-carried
                                                              -- gear: the user, 2026-11-21), lower body, feet; addSlot for a mod's own
 C.defs = {}
@@ -59,6 +61,10 @@ function C.place(inv, ref)
 		return inv[a], i
 	elseif a == "e" and isSlot(k) then
 		return inv.e, k
+	elseif a == "c" and inv.c then
+		local i = tonumber(k)
+		if not i or i < 1 or i > (inv.cn or 0) or i ~= math.floor(i) then return nil end
+		return inv.c, i
 	end
 	return nil
 end
@@ -94,7 +100,7 @@ function C.accepts(ref, it)
 	local def = C.defs[it.id]
 	if not def then return false end
 	local a, k = string.match(ref, "^(%a):(.+)$")
-	if a == "g" then return true end
+	if a == "g" or a == "c" then return true end
 	if a == "h" then return def.kind == "tool" or def.kind == "consumable" end
 	if a == "e" then return def.kind == "clothing" and def.slot == k end
 	return false
@@ -184,10 +190,17 @@ function C.move(inv, from, to)
 	local ft, fk = C.place(inv, from)
 	local tt, tk = C.place(inv, to)
 	if not ft or not tt or from == to then return false end
+	if ft == inv.h and inv.c and tt == inv.c and ft[fk] and inv.g[ft[fk]] then   -- (a hotkey onto a container cell:
+		return C.move(inv, "g:" .. ft[fk], to)                                  --  the item it points at goes in)
+	end
 	if ft == inv.h then
 		if ft[fk] == nil then return false end
 		if tt == inv.h then ft[fk], tt[tk] = tt[tk], ft[fk] else ft[fk] = nil end
 		return true
+	end
+	if inv.c and (ft == inv.c or tt == inv.c) and ft ~= tt then
+		local r = C.crossTool(inv, ft, fk, tt, tk)
+		if r ~= nil then return r end
 	end
 	local a, b = ft[fk], tt[tk]
 	if a == nil then return false end
@@ -217,9 +230,59 @@ function C.move(inv, from, to)
 		local ka, kb = C.slotOf(inv, fk), C.slotOf(inv, tk)
 		if ka then inv.h[ka] = tk end
 		if kb then inv.h[kb] = fk end
+	elseif ft == inv.g or tt == inv.g then                         -- (an item left the grid: its pointer goes; one that
+		local gk = ft == inv.g and fk or tk                          --  came in from a container gets a free hotkey)
+		local k = C.slotOf(inv, gk)
+		if k then inv.h[k] = nil end
+		if inv.c and (ft == inv.c or tt == inv.c) then C.hotkeyFor(inv, gk) end
 	end
 	C.fix(inv)
 	return true
+end
+
+-- a tool coming into the grid gets the first free hotkey, as a picked-up one does
+function C.hotkeyFor(inv, n)
+	local it = inv.g[n]
+	local def = it and C.defs[it.id]
+	if not def or def.kind ~= "tool" or C.slotOf(inv, n) then return end
+	local k = firstFree(inv.h, C.HOTBAR)
+	if k then inv.h[k] = n end
+end
+
+-- one tool of an id in the grid (C.findTool): a tool coming in from a container while that tool lies in another grid
+-- cell gives it its ammo instead, as a second one picked up does (a gun: its rounds; the load kept unless empty).
+-- Returns true / false when it handled the move, nil to go on with an ordinary one.
+function C.crossTool(inv, ft, fk, tt, tk)
+	local function merge(into, it)
+		if it.ammo then into.ammo = (into.ammo or 0) + it.ammo end
+		if into.load == nil then into.load = it.load end
+	end
+	local function other(id, notCell)
+		for i = 1, C.GRID do
+			local g = inv.g[i]
+			if g and g.id == id and i ~= notCell then return g end
+		end
+		return nil
+	end
+	local a, b = ft[fk], tt[tk]
+	if tt == inv.g and a and C.defs[a.id] and C.defs[a.id].kind == "tool" then   -- container -> grid
+		local g = other(a.id, -1)                                   -- (the target cell itself too: onto my own pistol)
+		if g then
+			merge(g, a)
+			ft[fk] = nil
+			return true
+		end
+	elseif ft == inv.g and b and C.defs[b.id] and C.defs[b.id].kind == "tool" then   -- grid -> container: what comes back
+		local g = other(b.id, fk)
+		if g then
+			merge(g, b)
+			tt[tk], ft[fk] = a, nil
+			local k = C.slotOf(inv, fk)
+			if k then inv.h[k] = nil end
+			return true
+		end
+	end
+	return nil
 end
 
 -- The right-click move: from the grid, clothing goes on (swapping with what is worn), a tool or consumable gets the
@@ -230,6 +293,8 @@ function C.quick(inv, ref)
 	local def = it and C.defs[it.id]
 	if not def then return false end
 	local a = string.sub(ref, 1, 1)
+	if a == "c" then return C.across(inv, ref, "g", inv.g, C.GRID) end
+	if a == "g" and inv.c then return C.across(inv, ref, "c", inv.c, inv.cn or 0) end
 	if a == "h" then return C.move(inv, ref, "g:1") end
 	if a == "e" then
 		local i = firstFree(inv.g, C.GRID)
@@ -247,6 +312,31 @@ function C.quick(inv, ref)
 		return k ~= nil and C.move(inv, ref, "h:" .. k)
 	end
 	return false
+end
+
+-- The right-click move while a container is open: the item at ref into the other side (area "g" or "c", its table and
+-- its number of cells): onto stacks of the same item first, then the first free cell (a tool into the grid: onto the
+-- same tool there, if it lies there). True when something moved.
+function C.across(inv, ref, area, t, max)
+	local it = C.get(inv, ref)
+	local def = it and C.defs[it.id]
+	if not def then return false end
+	if def.kind == "tool" and area == "g" then
+		local at = C.findTool(inv, it.id)
+		if at then return C.move(inv, ref, at) end
+	end
+	local moved = false
+	if def.stack > 1 then
+		for i = 1, max do
+			local s = t[i]
+			if s and s.id == it.id and s.n < def.stack and C.get(inv, ref) and C.move(inv, ref, area .. ":" .. i) then moved = true end
+		end
+	end
+	if C.get(inv, ref) then
+		local i = firstFree(t, max)
+		if i and C.move(inv, ref, area .. ":" .. i) then moved = true end
+	end
+	return moved
 end
 
 -- Take n (default: all) out of a place (a hotkey slot: out of the cell it points at): the instance removed (to
@@ -355,5 +445,7 @@ function C.copy(inv)
 	end
 	local h = {}
 	for k, n in pairs(inv.h) do h[k] = n end
-	return {g = area(inv.g), h = h, e = area(inv.e)}
+	local out = {g = area(inv.g), h = h, e = area(inv.e)}
+	if inv.c then out.c, out.cn = area(inv.c), inv.cn end
+	return out
 end

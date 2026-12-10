@@ -159,6 +159,7 @@ function WeaponsSwing(p)
 	if not w then return false, "tool" end
 	if GetPlayerHealth(p) <= 0 then return false, "dead" end
 	if GetPlayerVehicle(p) ~= 0 or not GetPlayerCanUseTool(p) then return false, "busy" end
+	if GetBool("climbing.prone." .. p) then return false, "prone" end    -- (lying down: no swing - see PRONE below)
 	local now = GetTime()
 	if now < (svReady[p] or 0) then return false, "cooldown" end
 	local delay, cooldown = stat(w, "delay"), stat(w, "cooldown")
@@ -620,6 +621,10 @@ function WeaponsClientPostUpdate()
 	end
 end
 
+-- PRONE (Clamber's climbing.prone.<p>, synced): the engine STANDS BACK - no tool animator, no transform, no hand pose -
+-- and Clamber places whatever tool is held (the game's own too) in the drawn right hand, lying flat (agreed in Roostry
+-- #clamber-bug, 2026-12-10: one rule in one mod for every tool; a placement here as well shook the weapon). No swings
+-- while prone (WeaponsSwing).
 function WeaponsClientTick(dt)
 	if not clOn then return end
 	local now = GetTime()
@@ -632,7 +637,9 @@ function WeaponsClientTick(dt)
 		local w = WEAPON_BY_ID[GetPlayerTool(p)]
 		-- (not for the dead: the tool animation held a dead player's body up - corpses stood, the user saw it)
 		if w and GetPlayerHealth(p) <= 0 then w = nil end
-		if w then
+		if w and GetBool("climbing.prone." .. p) then
+			state(p).sw = nil                                           -- (Clamber holds it: see PRONE above)
+		elseif w then
 			local st = state(p)
 			local a = st.a
 			local sw = st.sw

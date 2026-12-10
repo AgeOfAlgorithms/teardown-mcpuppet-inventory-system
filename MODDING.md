@@ -23,6 +23,7 @@ its models and pictures with yours.
 | a game mode where some players have no inventory, or tools of its own | [Game modes](#game-modes-players-without-an-inventory-and-tools-of-your-own) | nothing else |
 | NPCs of your own (spawned game characters) that wear clothing items | [Dressing your own NPCs](#dressing-your-own-npcs) | nothing else |
 | what any item is made of (crafting, metal detectors, weight) | [What items are made of](#what-items-are-made-of) | nothing else |
+| boxes, furniture or anything else that holds items | [Containers](#containers-boxes-and-furniture-that-hold-items) | nothing else (map makers: the Storage mod's tags are simpler) |
 
 Everything here needs only the Inventory mod. No other mod has to be installed.
 
@@ -277,6 +278,7 @@ Players buy from the store column in the inventory screen, with gold coins.
 - **The key that opens the inventory**: `inventory.key.open` (on every machine), e.g. to open your own screen on it.
 - **Is the inventory screen open?** `GetBool("inventory.screenopen")` on that player's own machine (local, not
   synced): skip your name tags, speech bubbles and other world labels while it is true, so they don't draw over it.
+- **Where is the hotbar?** `GetInt("inventory.hotbar.top")` on the player's own machine (local): its top edge in UI pixels over the bottom of the screen (the 1920 x 1080 UI), 0 while it is not drawn (screen open, dead, blocked). Draw your own hints above it.
 - **How long kept inventories last**: `inventory.keep` (synced) is the host's option, `"session"` (kept through map
   and mode changes until the host's NEW SESSION) or `"map"` (every map or mode change starts everyone empty).
   `inventory.session` (synced) changes whenever they start over (NEW SESSION; with `"map"`, every map). Keep your own
@@ -506,6 +508,52 @@ end
 Examples from the McPuppet packs: pistol `steel:850 plastic:150`, rifle `steel:2700 wood:800 glass:60`, a pistol
 round `lead:7 copper:4 zinc:1 explosive:1` (written as `lead:7 brass:4 copper:1 explosive:1`), BlueTide
 `water:300 food:40 aluminium:15`.
+
+## Containers: boxes and furniture that hold items
+
+The Inventory keeps a container's contents and draws it: the player's screen opens with the container's cells on the
+left (where the equipment is), their own grid on the right and the hotkeys along the bottom. Moving items between the
+two is one step on the host, so nothing is lost or doubled. Your mod decides where containers are and when one opens
+(the Storage mod does this for tagged furniture: a map maker only tags bodies, see the Storage mod's API.md). All keys
+are host registry keys.
+
+| Key | What it does |
+|---|---|
+| `inventory.container.<cid>.slots = n` | Declares a container (`cid`: letters, digits and `_`). At most 216 cells; the panel shows 36 a page (6 x 6) with page buttons, and `c:<n>` counts on through the pages. Drag an item onto a page button to carry it to that page. |
+| `inventory.container.<cid>.name = "Footlocker"` | Its name, shown as the panel's header (`_` shows as a space). |
+| `inventory.container.<cid>.put = "id[:n[:ammo]] ..."` | Puts items in (append to it; read and cleared): stacks fill first, then free cells. What doesn't fit, or an id still unknown after 10 s, is added to `.full` as `"id:n ..."`. |
+| `inventory.container.<cid>.spill = "x,y,z"` | Drops everything in it at that point as items in the world, and forgets the container: the whole `inventory.container.<cid>` is cleared (declare it again to use the cid again). Use it when the furniture breaks. A `.put` written in the same tick is laid in first, so it falls out too. |
+| `inventory.container.<cid>.count` | Written by the Inventory: how many cells hold something. |
+| `inventory.open.<player> = cid` | Opens that player's screen with the container. The Inventory clears it when the player closes the screen (I, Esc, or E while a container is open, from 0.3 s after it opened), dies, is blocked or leaves. Clear it yourself to shut the screen (they walked away). A cid nobody declared: cleared, nothing opens. |
+| `inventory.picked.<player>` | Written by the Inventory: goes up by 1 on every E press that hit an item lying in the world. See below. |
+| `inventory.aimitem` | Local, on every machine: `true` while the player's "E: pick up" hint shows. Hide your own E hint then. |
+
+In the screen: drag between the container and the grid both ways (onto an empty cell, a stack of the same item, or a
+swap). Right-click a container cell moves it into the grid; right-click a grid cell moves it into the container. A
+hotkey dragged onto a container cell puts the item it points at in. Dragged out of the window, a container's item is
+dropped in the world. A tool keeps its ammo. A tool taken into a grid that already holds that tool gives it its ammo
+(as picking up a second one does), and a tool coming in gets the first free hotkey. Two players can look into one
+container at once: they see the same cells.
+
+**E on an item lying on a container.** Your E opens the container, the Inventory's E picks up the item: let the
+pickup win. Read `inventory.picked.<player>` every tick and keep the last value. When E is pressed, remember the
+value you read the tick BEFORE the press, and open one tick later only if the key still has that value. This works
+whichever script ticks first.
+
+```lua
+-- server.tick, per player p (a sketch)
+local picked = GetInt("inventory.picked." .. p)
+if pending[p] then                                  -- the tick after the press: no pickup in between -> open
+    if picked == pending[p].before then SetString("inventory.open." .. p, pending[p].cid) end
+    pending[p] = nil
+end
+if InputPressed("interact", p) and lookingAt[p] then
+    pending[p] = {cid = lookingAt[p], before = lastPicked[p] or picked}
+end
+lastPicked[p] = picked
+```
+
+Contents are kept for the map only (not yet across maps or sessions).
 
 ## For mods that react to the player's gear
 
